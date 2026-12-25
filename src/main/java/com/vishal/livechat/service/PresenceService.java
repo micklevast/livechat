@@ -6,6 +6,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
 import org.springframework.stereotype.Service;
@@ -35,6 +36,12 @@ public class PresenceService {
         sessionByLowerName.put(key, sessionId);
         usernameBySession.put(sessionId, username);
         return true;
+    }
+
+    /** The username exactly as the person logged in (case-sensitive routing needs this), if online. */
+    public synchronized Optional<String> onlineName(String username) {
+        String sessionId = sessionByLowerName.get(username.toLowerCase(Locale.ROOT));
+        return Optional.ofNullable(sessionId).map(usernameBySession::get);
     }
 
     public synchronized boolean isOnline(String username) {

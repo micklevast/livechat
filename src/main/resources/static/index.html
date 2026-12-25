@@ -10,11 +10,18 @@
   <!-- Login screen -->
   <section id="login-view" class="card">
     <h1>LiveChat</h1>
-    <p class="muted">Real-time rooms and presence. Pick a name to join.</p>
+    <p class="muted">Real-time channels with presence.</p>
+    <div class="tabs" role="tablist">
+      <button type="button" id="tab-login" class="tab active" role="tab">Log in</button>
+      <button type="button" id="tab-register" class="tab" role="tab">Create account</button>
+    </div>
     <form id="login-form">
       <input id="username" type="text" placeholder="username (2-20 letters, digits, _)"
-             maxlength="20" autocomplete="off" required>
-      <button type="submit">Join</button>
+             maxlength="20" autocomplete="username" required>
+      <input id="password" type="password" placeholder="password" maxlength="72"
+             autocomplete="current-password" required>
+      <p id="password-rule" class="muted small hidden">Use 8 to 72 characters. Your password is stored only as a salted BCrypt hash.</p>
+      <button type="submit" id="login-submit">Log in</button>
     </form>
     <p id="login-error" class="error" role="alert"></p>
   </section>
@@ -26,19 +33,36 @@
         <strong id="me"></strong>
         <span id="status" class="badge">offline</span>
       </header>
-      <h2>Rooms</h2>
+      <button type="button" id="logout-btn" class="ghost">Log out</button>
+      <h2>My channels</h2>
       <ul id="rooms"></ul>
+      <select id="browse" aria-label="Browse public channels">
+        <option value="">Browse public channels...</option>
+      </select>
+      <h2>New channel</h2>
       <form id="room-form">
-        <input id="room-name" type="text" placeholder="new room" maxlength="30" autocomplete="off">
-        <button type="submit">+</button>
+        <input id="room-name" type="text" placeholder="channel name" maxlength="30" autocomplete="off">
+        <button type="submit" title="Create channel">+</button>
       </form>
+      <select id="room-type" form="room-form" aria-label="Channel type">
+        <option value="PUBLIC">Public: anyone can join</option>
+        <option value="PRIVATE">Private: invite only</option>
+      </select>
       <h2>Online here</h2>
       <ul id="online"></ul>
       <p class="muted small">Click a name to send a private message.</p>
     </aside>
 
     <main class="main">
-      <header><h2 id="room-title">Pick a room</h2></header>
+      <header>
+        <h2 id="room-title">Pick a room</h2>
+        <form id="invite-form" class="hidden">
+          <input id="invite-name" type="text" placeholder="invite username" maxlength="20" autocomplete="off">
+          <button type="submit">Invite</button>
+        </form>
+        <button type="button" id="leave-btn" class="ghost hidden">Leave channel</button>
+      </header>
+      <div id="room-info" class="muted small"></div>
       <div id="messages" aria-live="polite"></div>
       <div id="typing" class="muted small"></div>
       <p id="chat-error" class="error" role="alert"></p>

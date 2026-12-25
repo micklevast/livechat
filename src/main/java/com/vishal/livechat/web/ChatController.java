@@ -50,7 +50,7 @@ public class ChatController {
     @MessageMapping("/room.join/{roomId}")
     public void join(@DestinationVariable Long roomId, Principal principal,
                      @Header("simpSessionId") String sessionId) {
-        rooms.requireRoom(roomId);
+        rooms.requireAccessible(roomId, principal.getName());   // private rooms: members only
         List<String> online = presence.join(roomId, sessionId);
         publishPresence("JOINED", roomId, principal.getName(), online);
     }
@@ -86,10 +86,10 @@ public class ChatController {
     @MessageMapping("/chat.private")
     public void sendPrivate(PrivateMessageRequest request, Principal principal) {
         String from = principal.getName();
-        String to = request.to() == null ? "" : request.to().trim();
-        if (to.isEmpty() || !presence.isOnline(to)) {
-            throw ChatException.notFound("USER_OFFLINE", "'" + to + "' is not online");
-        }
+        String typed = request.to() == null ? "" : request.to().trim();
+        // Routing to a user is case-sensitive, so use the name exactly as that person logged in.
+        String to = presence.onlineName(typed)
+                .orElseThrow(() -> ChatException.notFound("USER_OFFLINE", "'" + typed + "' is not online"));
         String text = messages.validateOutgoing(from, request.text());
         PrivateMessageResponse payload = new PrivateMessageResponse(from, to, text, Instant.now().toString());
         messaging.convertAndSendToUser(to, "/queue/private", payload);

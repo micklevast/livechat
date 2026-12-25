@@ -31,6 +31,31 @@ class RateLimiterTest {
     }
 
     @Test
+    void isBlockedReportsTheLimitWithoutRecordingAnything() {
+        RateLimiter limiter = new RateLimiter(1, 1_000, now::get);
+
+        assertThat(limiter.isBlocked("alice")).isFalse();
+        assertThat(limiter.isBlocked("alice")).isFalse();   // asking does not use up the allowance
+        assertThat(limiter.tryAcquire("alice")).isTrue();
+        assertThat(limiter.isBlocked("alice")).isTrue();
+
+        now.addAndGet(1_000);
+        assertThat(limiter.isBlocked("alice")).isFalse();
+    }
+
+    @Test
+    void clearForgetsTheHistory() {
+        RateLimiter limiter = new RateLimiter(1, 60_000, now::get);
+        limiter.tryAcquire("alice");
+        assertThat(limiter.isBlocked("alice")).isTrue();
+
+        limiter.clear("alice");
+
+        assertThat(limiter.isBlocked("alice")).isFalse();
+        assertThat(limiter.tryAcquire("alice")).isTrue();
+    }
+
+    @Test
     void usersAreLimitedIndependently() {
         RateLimiter limiter = new RateLimiter(1, 1_000, now::get);
 

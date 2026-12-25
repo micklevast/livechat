@@ -25,6 +25,13 @@ management:
         include: health,info
 
 livechat:
+  # New users are joined to this public channel on their first login.
+  default-room: general
+  auth:
+    bcrypt-strength: 10          # cost factor: each +1 doubles the hashing time
+    max-failed-logins: 5         # failed attempts per username before it is locked...
+    lockout-minutes: 15          # ...for this many minutes
+    reserved-usernames: admin,administrator,root,system,moderator,mod,support,livechat,everyone,here,channel,server,null,undefined,you
   jwt:
     # Development-only secret (min 32 bytes). Production MUST set LIVECHAT_JWT_SECRET.
     secret: ${LIVECHAT_JWT_SECRET:dev-only-secret-change-me-dev-only-secret-change-me}

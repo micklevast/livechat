@@ -33,6 +33,15 @@ public class ChatException extends RuntimeException {
         return new ChatException("UNAUTHORIZED", message, HttpStatus.UNAUTHORIZED);
     }
 
+    /** Same answer for "no such user" and "wrong password", so attackers cannot find valid usernames. */
+    public static ChatException invalidCredentials() {
+        return new ChatException("INVALID_CREDENTIALS", "Invalid username or password", HttpStatus.UNAUTHORIZED);
+    }
+
+    public static ChatException forbidden(String code, String message) {
+        return new ChatException(code, message, HttpStatus.FORBIDDEN);
+    }
+
     public static ChatException notFound(String code, String message) {
         return new ChatException(code, message, HttpStatus.NOT_FOUND);
     }

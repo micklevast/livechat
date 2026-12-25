@@ -1,0 +1,178 @@
+package com.vishal.livechat.service;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import com.vishal.livechat.domain.UserAccount;
+import com.vishal.livechat.repo.AccountRepository;
+import java.util.Optional;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+import org.springframework.security.crypto.password.PasswordEncoder;
+
+@ExtendWith(MockitoExtension.class)
+class AccountServiceTest {
+
+    private static final String PASSWORD = "correct-horse-1";
+
+    @Mock
+    private AccountRepository accounts;
+
+    private final PasswordEncoder encoder = new BCryptPasswordEncoder(4);   // minimum cost keeps tests fast
+    private AccountService service;
+
+    @BeforeEach
+    void setUp() {
+        // reserved: admin and system; lock after 3 failures
+        service = new AccountService(accounts, encoder, "admin, SYSTEM", 3, 15);
+    }
+
+    private static void assertCode(Throwable thrown, String code) {
+        assertThat(thrown).isInstanceOfSatisfying(ChatException.class, e -> assertThat(e.getCode()).isEqualTo(code));
+    }
+
+    private UserAccount storedAccount(String username) {
+        return new UserAccount(username, username.toLowerCase(), encoder.encode(PASSWORD));
+    }
+
+    // ---- registration ----
+
+    @Test
+    void registrationStoresAHashNeverThePassword() {
+        when(accounts.existsByUsernameLower("alice")).thenReturn(false);
+        when(accounts.saveAndFlush(any(UserAccount.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        UserAccount created = service.register("Alice", PASSWORD);
+
+        ArgumentCaptor<UserAccount> saved = ArgumentCaptor.forClass(UserAccount.class);
+        verify(accounts).saveAndFlush(saved.capture());
+        assertThat(created.getUsername()).isEqualTo("Alice");               // casing is kept for display
+        assertThat(saved.getValue().getUsernameLower()).isEqualTo("alice"); // lower-case is the unique key
+        assertThat(saved.getValue().getPasswordHash())
+                .isNotEqualTo(PASSWORD)
+                .startsWith("$2")                                            // BCrypt format
+                .hasSize(60);
+        assertThat(encoder.matches(PASSWORD, saved.getValue().getPasswordHash())).isTrue();
+    }
+
+    @Test
+    void sameUserRegisteredTwiceGetsDifferentHashesBecauseOfTheSalt() {
+        when(accounts.existsByUsernameLower(any())).thenReturn(false);
+        when(accounts.saveAndFlush(any(UserAccount.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        String first = service.register("anna", PASSWORD).getPasswordHash();
+        String second = service.register("bella", PASSWORD).getPasswordHash();
+
+        assertThat(first).isNotEqualTo(second);
+    }
+
+    @Test
+    void reservedNamesAreRefusedWhateverTheCasing() {
+        assertThatThrownBy(() -> service.register("Admin", PASSWORD)).satisfies(e -> assertCode(e, "USERNAME_RESERVED"));
+        assertThatThrownBy(() -> service.register("system", PASSWORD)).satisfies(e -> assertCode(e, "USERNAME_RESERVED"));
+        verify(accounts, never()).saveAndFlush(any());
+    }
+
+    @Test
+    void takenNamesAreRefusedIgnoringCase() {
+        when(accounts.existsByUsernameLower("alice")).thenReturn(true);
+
+        assertThatThrownBy(() -> service.register("ALICE", PASSWORD)).satisfies(e -> assertCode(e, "ACCOUNT_EXISTS"));
+        verify(accounts, never()).saveAndFlush(any());
+    }
+
+    @Test
+    void aRaceOnTheUniqueKeyIsReportedAsATakenName() {
+        when(accounts.existsByUsernameLower("carl")).thenReturn(false);
+        when(accounts.saveAndFlush(any(UserAccount.class))).thenThrow(new DataIntegrityViolationException("duplicate"));
+
+        assertThatThrownBy(() -> service.register("carl", PASSWORD)).satisfies(e -> assertCode(e, "ACCOUNT_EXISTS"));
+    }
+
+    @Test
+    void passwordsLongerThan72BytesAreRefused() {
+        String tooLong = "a".repeat(73);
+
+        assertThatThrownBy(() -> service.register("dina", tooLong)).satisfies(e -> assertCode(e, "PASSWORD_TOO_LONG"));
+        // multi-byte characters count as bytes: 37 two-byte characters = 74 bytes
+        assertThatThrownBy(() -> service.register("dina", "\u00e9".repeat(37))).satisfies(e -> assertCode(e, "PASSWORD_TOO_LONG"));
+    }
+
+    // ---- login ----
+
+    @Test
+    void correctPasswordReturnsTheAccountWithItsRegisteredCasing() {
+        when(accounts.findByUsernameLower("alice")).thenReturn(Optional.of(storedAccount("Alice")));
+
+        UserAccount account = service.authenticate("ALICE", PASSWORD);
+
+        assertThat(account.getUsername()).isEqualTo("Alice");
+    }
+
+    @Test
+    void wrongPasswordAndUnknownUserGiveTheSameError() {
+        when(accounts.findByUsernameLower("alice")).thenReturn(Optional.of(storedAccount("Alice")));
+        when(accounts.findByUsernameLower("nobody")).thenReturn(Optional.empty());
+
+        Throwable wrongPassword = org.assertj.core.api.Assertions.catchThrowable(() -> service.authenticate("alice", "wrong-password"));
+        Throwable unknownUser = org.assertj.core.api.Assertions.catchThrowable(() -> service.authenticate("nobody", PASSWORD));
+
+        assertCode(wrongPassword, "INVALID_CREDENTIALS");
+        assertCode(unknownUser, "INVALID_CREDENTIALS");
+        assertThat(wrongPassword.getMessage()).isEqualTo(unknownUser.getMessage());
+    }
+
+    @Test
+    void tooManyFailuresLockTheNameEvenForTheRightPassword() {
+        when(accounts.findByUsernameLower("alice")).thenReturn(Optional.of(storedAccount("Alice")));
+
+        for (int i = 0; i < 3; i++) {
+            assertThatThrownBy(() -> service.authenticate("alice", "wrong-password")).satisfies(e -> assertCode(e, "INVALID_CREDENTIALS"));
+        }
+
+        assertThatThrownBy(() -> service.authenticate("alice", PASSWORD)).satisfies(e -> assertCode(e, "RATE_LIMITED"));
+    }
+
+    @Test
+    void lockoutAlsoAppliesToNamesThatDoNotExistSoNothingLeaks() {
+        when(accounts.findByUsernameLower("ghost")).thenReturn(Optional.empty());
+
+        for (int i = 0; i < 3; i++) {
+            assertThatThrownBy(() -> service.authenticate("ghost", "whatever-1")).satisfies(e -> assertCode(e, "INVALID_CREDENTIALS"));
+        }
+
+        assertThatThrownBy(() -> service.authenticate("ghost", "whatever-1")).satisfies(e -> assertCode(e, "RATE_LIMITED"));
+    }
+
+    @Test
+    void aSuccessfulLoginResetsTheFailureCount() {
+        when(accounts.findByUsernameLower("alice")).thenReturn(Optional.of(storedAccount("Alice")));
+
+        for (int i = 0; i < 2; i++) {
+            assertThatThrownBy(() -> service.authenticate("alice", "wrong-password")).satisfies(e -> assertCode(e, "INVALID_CREDENTIALS"));
+        }
+        service.authenticate("alice", PASSWORD);   // success clears the two failures
+
+        for (int i = 0; i < 2; i++) {
+            assertThatThrownBy(() -> service.authenticate("alice", "wrong-password")).satisfies(e -> assertCode(e, "INVALID_CREDENTIALS"));
+        }
+        assertThat(service.authenticate("alice", PASSWORD).getUsername()).isEqualTo("Alice");   // still not locked
+    }
+
+    @Test
+    void anOverlongPasswordIsJustInvalidCredentials() {
+        when(accounts.findByUsernameLower("alice")).thenReturn(Optional.of(storedAccount("Alice")));
+
+        assertThatThrownBy(() -> service.authenticate("alice", "a".repeat(100))).satisfies(e -> assertCode(e, "INVALID_CREDENTIALS"));
+    }
+}

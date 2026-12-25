@@ -2,6 +2,7 @@ package com.vishal.livechat.dto;
 
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.Size;
 import java.util.List;
 
 /**
@@ -18,19 +19,33 @@ public final class Dtos {
     public static final String ROOM_NAME_REGEX = "^[A-Za-z0-9_-]{2,30}$";
 
     // ---- REST requests ----
-    public record LoginRequest(
-            @NotBlank @Pattern(regexp = USERNAME_REGEX, message = "2-20 letters, digits or _") String username) {
+    /** Passwords are never trimmed or logged. 8 to 72 characters (BCrypt only uses the first 72 bytes). */
+    public record RegisterRequest(
+            @NotBlank @Pattern(regexp = USERNAME_REGEX, message = "2-20 letters, digits or _") String username,
+            @NotBlank @Size(min = 8, max = 72, message = "must be 8 to 72 characters") String password) {
     }
 
+    public record LoginRequest(
+            @NotBlank @Pattern(regexp = USERNAME_REGEX, message = "2-20 letters, digits or _") String username,
+            @NotBlank @Size(max = 72, message = "must be at most 72 characters") String password) {
+    }
+
+    /** visibility is optional: PUBLIC (default) or PRIVATE. */
     public record CreateRoomRequest(
-            @NotBlank @Pattern(regexp = ROOM_NAME_REGEX, message = "2-30 letters, digits, - or _") String name) {
+            @NotBlank @Pattern(regexp = ROOM_NAME_REGEX, message = "2-30 letters, digits, - or _") String name,
+            @Pattern(regexp = "PUBLIC|PRIVATE", message = "PUBLIC or PRIVATE") String visibility) {
+    }
+
+    public record AddMemberRequest(
+            @NotBlank @Pattern(regexp = USERNAME_REGEX, message = "2-20 letters, digits or _") String username) {
     }
 
     // ---- REST responses ----
     public record LoginResponse(String token, String username) {
     }
 
-    public record RoomResponse(Long id, String name, int online) {
+    /** member = the asking user has joined this channel (it shows in their sidebar). */
+    public record RoomResponse(Long id, String name, int online, String visibility, String owner, boolean member) {
     }
 
     // ---- STOMP payloads from the client ----
