@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LiveChat</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- Login screen -->
+  <section id="login-view" class="card">
+    <h1>LiveChat</h1>
+    <p class="muted">Real-time rooms and presence. Pick a name to join.</p>
+    <form id="login-form">
+      <input id="username" type="text" placeholder="username (2-20 letters, digits, _)"
+             maxlength="20" autocomplete="off" required>
+      <button type="submit">Join</button>
+    </form>
+    <p id="login-error" class="error" role="alert"></p>
+  </section>
+
+  <!-- Chat screen -->
+  <section id="chat-view" class="hidden">
+    <aside class="sidebar">
+      <header>
+        <strong id="me"></strong>
+        <span id="status" class="badge">offline</span>
+      </header>
+      <h2>Rooms</h2>
+      <ul id="rooms"></ul>
+      <form id="room-form">
+        <input id="room-name" type="text" placeholder="new room" maxlength="30" autocomplete="off">
+        <button type="submit">+</button>
+      </form>
+      <h2>Online here</h2>
+      <ul id="online"></ul>
+      <p class="muted small">Click a name to send a private message.</p>
+    </aside>
+
+    <main class="main">
+      <header><h2 id="room-title">Pick a room</h2></header>
+      <div id="messages" aria-live="polite"></div>
+      <div id="typing" class="muted small"></div>
+      <p id="chat-error" class="error" role="alert"></p>
+      <form id="message-form">
+        <input id="message-input" type="text" placeholder="Type a message (or /w name text)"
+               maxlength="500" autocomplete="off" disabled>
+        <button type="submit" id="send-btn" disabled>Send</button>
+      </form>
+    </main>
+  </section>
+
+  <!-- STOMP client library from a CDN. Vendor it into /static if you want zero external requests. -->
+  <script src="https://cdn.jsdelivr.net/npm/@stomp/stompjs@7/bundles/stomp.umd.min.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

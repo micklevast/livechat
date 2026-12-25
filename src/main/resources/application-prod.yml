@@ -1,0 +1,20 @@
+# Active when SPRING_PROFILES_ACTIVE=prod (like ASPNETCORE_ENVIRONMENT=Production).
+spring:
+  datasource:
+    # Example for Neon: jdbc:postgresql://<host>/<db>?sslmode=require
+    url: ${DB_URL}
+    username: ${DB_USER}
+    password: ${DB_PASSWORD}
+    hikari:
+      maximum-pool-size: 3       # small pool for free-tier databases
+  jpa:
+    hibernate:
+      ddl-auto: validate
+
+server:
+  # Trust X-Forwarded-* headers from the host's proxy so wss:// and Origin checks work.
+  forward-headers-strategy: framework
+
+livechat:
+  jwt:
+    secret: ${LIVECHAT_JWT_SECRET}   # no default: the app refuses to start without it

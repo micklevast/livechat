@@ -1,0 +1,41 @@
+# application.yml = appsettings.json. Values here are DEFAULTS for local development.
+# Environment variables override them (SERVER_PORT, SPRING_..., or the ${...} placeholders below).
+server:
+  port: ${PORT:8080}
+
+spring:
+  application:
+    name: livechat
+  datasource:
+    # H2 in memory: zero setup. MODE=PostgreSQL makes SQL behave like Postgres.
+    url: jdbc:h2:mem:livechat;MODE=PostgreSQL;DB_CLOSE_DELAY=-1
+    username: sa
+    password: ""
+  jpa:
+    open-in-view: false          # don't keep the DB session open during view rendering
+    hibernate:
+      ddl-auto: validate         # Flyway owns the schema; Hibernate only checks it matches
+  flyway:
+    enabled: true
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+
+livechat:
+  jwt:
+    # Development-only secret (min 32 bytes). Production MUST set LIVECHAT_JWT_SECRET.
+    secret: ${LIVECHAT_JWT_SECRET:dev-only-secret-change-me-dev-only-secret-change-me}
+    ttl-hours: 12
+  # Comma-separated list of extra allowed WebSocket origins. Empty = same origin only.
+  allowed-origins: ${ALLOWED_ORIGINS:}
+  rate-limit:
+    max-messages: 5
+    window-ms: 3000
+  limits:
+    max-rooms: 20
+    max-message-length: 500
+    history-default: 50
+    history-max: 100
