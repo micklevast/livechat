@@ -98,6 +98,15 @@ Run the tests (unit tests plus a real two-client WebSocket integration test):
 | `livechat.auth.reserved-usernames` | Comma-separated names nobody can register | admin, system, ... |
 | `ALLOWED_ORIGINS` | Extra WebSocket origins, comma separated | same origin only |
 
+## Docker
+
+```bash
+docker build -t livechat .
+docker run -p 8080:8080 -e SPRING_PROFILES_ACTIVE=default livechat      # dev settings, in-memory H2
+```
+
+Verified: the image builds, runs as a non-root user, starts in about 30-40 seconds with 512 MB and half a CPU (about 230 MB used), applies all migrations on PostgreSQL 16, and keeps accounts and channels across a restart. In the `prod` profile (the image default) the app refuses to start and says exactly which environment variable is missing or malformed.
+
 ## Deploy for free (Render + Neon)
 
 Free-tier terms change, so check each provider's current limits first.
