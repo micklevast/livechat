@@ -1,5 +1,6 @@
 package com.vishal.livechat.web;
 
+import com.vishal.livechat.dto.Dtos.ActivityEvent;
 import com.vishal.livechat.dto.Dtos.DeliveredRequest;
 import com.vishal.livechat.dto.Dtos.ErrorResponse;
 import com.vishal.livechat.dto.Dtos.MessageResponse;
@@ -81,6 +82,21 @@ public class ChatController {
         requireMember(roomId, sessionId);
         MessageResponse saved = messages.post(roomId, principal.getName(), request.text());
         messaging.convertAndSend("/topic/room." + roomId + ".messages", saved);
+        announceActivity(roomId, saved, principal.getName());
+    }
+
+    /**
+     * Tells every other online member "something new in channel X" (no message text), so their page can
+     * show unread counts and notifications for channels they are not looking at.
+     */
+    private void announceActivity(Long roomId, MessageResponse saved, String sender) {
+        ActivityEvent event = new ActivityEvent(roomId, saved.id(), sender);
+        for (String member : rooms.memberNames(roomId)) {
+            if (!member.equalsIgnoreCase(sender)) {
+                presence.onlineName(member).ifPresent(name ->
+                        messaging.convertAndSendToUser(name, "/queue/activity", event));
+            }
+        }
     }
 
     @MessageMapping("/chat.typing/{roomId}")
@@ -112,6 +128,7 @@ public class ChatController {
         if (request == null || !presence.isMember(roomId, sessionId)) {
             return;
         }
+        rooms.markRead(roomId, principal.getName(), request.upToMessageId());
         notifySenders(roomId, receipts.markSeen(roomId, principal.getName(), request.upToMessageId()));
     }
 

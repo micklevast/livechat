@@ -96,4 +96,9 @@ public class ChatMessage {
         this.deletedAt = when;
         this.deletedBy = by;
     }
+
+    /** For tests only: pretend the message was sent at another time. */
+    public void backdateTo(Instant when) {
+        this.sentAt = when;
+    }
 }

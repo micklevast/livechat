@@ -13,7 +13,7 @@
     tabLogin: $('tab-login'), tabRegister: $('tab-register'), loginSubmit: $('login-submit'),
     passwordRule: $('password-rule'), logoutBtn: $('logout-btn'),
     me: $('me'), status: $('status'),
-    rooms: $('rooms'), browse: $('browse'), roomForm: $('room-form'), roomName: $('room-name'), roomType: $('room-type'),
+    notifyBtn: $('notify-btn'), rooms: $('rooms'), browse: $('browse'), roomForm: $('room-form'), roomName: $('room-name'), roomType: $('room-type'),
     leaveBtn: $('leave-btn'), membersBtn: $('members-btn'),
     online: $('online'), roomTitle: $('room-title'), roomInfo: $('room-info'),
     inviteForm: $('invite-form'), inviteName: $('invite-name'),
@@ -28,6 +28,8 @@
 
   const EDIT_WINDOW_MS = 15 * 60 * 1000;     // the server enforces this too; the page only hides the button
   const SESSION_KEY = 'livechat.session';
+  const SESSION_GRACE_MS = 10 * 60 * 1000;   // after the last sign of life, a reopened page may still restore the login for this long
+  const TOUCH_MS = 20 * 1000;                // how often an open page records "I am still here"
 
   const state = {
     token: null, user: null, client: null,
@@ -40,7 +42,10 @@
     rows: new Map(),       // message id -> { row, body, edited, actions, ticks, msg } for the current room
     lastIncomingId: 0,     // newest message from someone else that this browser has received
     seenUpTo: 0,           // newest message id we already told the server we have seen
+    unread: new Map(),     // channel id -> number of unread messages (sidebar badges, tab title)
+    downTimer: null,       // fires when the connection has been down long enough to suspect a sleeping server
   };
+  const BASE_TITLE = document.title;
   const same = (a, b) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
   const roomLabel = (r) => (r.visibility === 'PRIVATE' ? '\u{1F512} ' : '# ') + r.name;
 
@@ -100,9 +105,62 @@
       state.seenUpTo = state.lastIncomingId;
       sendReceipt('seen', { upToMessageId: state.lastIncomingId });
     }
+    if (state.room && viewing()) setUnread(state.room.id, 0);
   }
   window.addEventListener('focus', markSeen);
   document.addEventListener('visibilitychange', markSeen);
+
+  // ---------- unread counts and notifications ----------
+  function totalUnread() { let n = 0; state.unread.forEach((v) => { n += v; }); return n; }
+
+  function updateTitle() {
+    const n = totalUnread();
+    document.title = n > 0 ? `(${n > 99 ? '99+' : n}) ${BASE_TITLE}` : BASE_TITLE;
+  }
+
+  function setUnread(roomId, n) {
+    if ((state.unread.get(roomId) || 0) === n) return;
+    state.unread.set(roomId, n);
+    updateTitle();
+    document.querySelectorAll('#rooms li[data-room-id]').forEach((li) => {
+      if (Number(li.dataset.roomId) === roomId) paintBadge(li, n);
+    });
+  }
+
+  function paintBadge(li, n) {
+    let badge = li.querySelector('.unread');
+    if (n <= 0) { if (badge) badge.remove(); return; }
+    if (!badge) {
+      badge = document.createElement('span');
+      badge.className = 'unread';
+      li.insertBefore(badge, li.querySelector('.count'));
+    }
+    badge.textContent = n > 99 ? '99+' : String(n);
+    badge.title = n + ' unread';
+  }
+
+  /** The server says someone posted somewhere (no text is sent): count it and maybe notify. */
+  function onActivity(ev) {
+    if (same(ev.sender, state.user)) return;
+    if (state.room && ev.roomId === state.room.id && viewing()) return;   // you are looking at it
+    setUnread(ev.roomId, (state.unread.get(ev.roomId) || 0) + 1);
+    if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+      const li = document.querySelector(`#rooms li[data-room-id="${ev.roomId}"]`);
+      const channel = li ? li.dataset.roomName : 'a channel';
+      const note = new Notification('LiveChat', { body: `New message in ${channel}`, tag: 'livechat-' + ev.roomId });
+      note.onclick = () => { window.focus(); note.close(); };
+    }
+  }
+
+  function syncNotifyButton() {
+    els.notifyBtn.classList.toggle('hidden',
+      typeof Notification === 'undefined' || Notification.permission !== 'default');
+  }
+  els.notifyBtn.addEventListener('click', async () => {
+    try { await Notification.requestPermission(); } catch (_) { /* unsupported */ }
+    syncNotifyButton();
+  });
+  syncNotifyButton();
 
   /** A message from someone else arrived live: confirm delivery, and seen too if we are looking at the page. */
   function onIncoming(msg) {
@@ -324,10 +382,13 @@
   mobileMq.addEventListener('change', initNav);          // rotating the phone or resizing the window
 
   // ---------- login / register / logout / session ----------
-  // The login token is kept in sessionStorage so a page refresh does not log you out. It is per tab
-  // (gone when the tab closes), lasts 2 hours, and the page swaps it for a fresh one every 25 minutes.
+  // The login is kept in localStorage so it survives a refresh AND a closed tab, but only briefly:
+  // an open page records "still here" every 20 s, and a page opened later restores the login only if the
+  // last record is less than 10 minutes old (otherwise it asks you to log in again). The token itself lasts
+  // 2 hours and the page swaps it for a fresh one every 25 minutes. Logging out in one tab logs out the others.
   let registerMode = false;
   let refreshTimer = null;
+  let touchTimer = null;
 
   function setMode(register) {
     registerMode = register;
@@ -341,13 +402,46 @@
   els.tabLogin.addEventListener('click', () => setMode(false));
   els.tabRegister.addEventListener('click', () => setMode(true));
 
+  function readSession() {
+    try { return JSON.parse(localStorage.getItem(SESSION_KEY) || 'null'); } catch (_) { return null; }
+  }
+
+  /** Stores the login together with "I was here just now". */
   function saveSession() {
-    try { sessionStorage.setItem(SESSION_KEY, JSON.stringify({ token: state.token, user: state.user })); } catch (_) { /* private mode */ }
+    try {
+      localStorage.setItem(SESSION_KEY, JSON.stringify({ token: state.token, user: state.user, lastSeen: Date.now() }));
+    } catch (_) { /* private mode: the login simply will not survive a refresh */ }
+  }
+
+  /** Records that this page is still open, without touching the token. */
+  function touchSession() {
+    if (!state.token) return;
+    const saved = readSession();
+    if (saved && saved.token) {
+      try { localStorage.setItem(SESSION_KEY, JSON.stringify({ ...saved, lastSeen: Date.now() })); } catch (_) { /* ignore */ }
+    }
   }
 
   function clearSession() {
-    try { sessionStorage.removeItem(SESSION_KEY); } catch (_) { /* private mode */ }
+    try { localStorage.removeItem(SESSION_KEY); } catch (_) { /* private mode */ }
   }
+
+  // Keep the "still here" record fresh while the page is open, and stamp it again as the page is left or shown.
+  window.addEventListener('pagehide', touchSession);
+  document.addEventListener('visibilitychange', touchSession);
+
+  // Another tab logged out (or refreshed the token): follow it.
+  window.addEventListener('storage', (e) => {
+    if (e.key !== SESSION_KEY || !state.token) return;
+    if (!e.newValue) {
+      logout('You logged out in another tab.');
+    } else {
+      try {
+        const other = JSON.parse(e.newValue);
+        if (other && other.token && same(other.user, state.user)) state.token = other.token;   // use the freshest token
+      } catch (_) { /* ignore */ }
+    }
+  });
 
   function startSession(token, username) {
     state.token = token;
@@ -361,6 +455,8 @@
     loadRooms();
     clearInterval(refreshTimer);
     refreshTimer = setInterval(refreshToken, 25 * 60 * 1000);
+    clearInterval(touchTimer);
+    touchTimer = setInterval(touchSession, TOUCH_MS);
   }
 
   async function refreshToken() {
@@ -378,9 +474,12 @@
 
   /** On page load: if this tab had a session, swap its token for a fresh one and go straight back into the chat. */
   async function restoreSession() {
-    let saved = null;
-    try { saved = JSON.parse(sessionStorage.getItem(SESSION_KEY) || 'null'); } catch (_) { /* ignore */ }
+    const saved = readSession();
     if (!saved || !saved.token) return;
+    if (!saved.lastSeen || Date.now() - saved.lastSeen > SESSION_GRACE_MS) {
+      clearSession();                                  // away for more than 10 minutes: log in again
+      return;
+    }
     els.loginView.classList.add('hidden');            // avoid flashing the login form while we check
     try {
       const res = await fetch('/api/session/refresh', { method: 'POST', headers: { Authorization: 'Bearer ' + saved.token } });
@@ -397,6 +496,7 @@
   /** Back to the login screen: close the connection and forget everything about the session. */
   function logout(message) {
     clearInterval(refreshTimer);
+    clearInterval(touchTimer);
     clearSession();
     if (state.client) { state.client.deactivate(); state.client = null; }
     state.token = null; state.user = null; state.room = null; state.roomSubs = [];
@@ -451,6 +551,9 @@
     });
 
     client.onConnect = () => {
+      clearTimeout(state.downTimer);
+      state.downTimer = null;
+      state.waking = false;
       setStatus('online', 'online');
       showNotice('');
       // Private per-user destinations
@@ -469,13 +572,26 @@
           ev.updates.forEach((u) => setTicks(u.messageId, u.status, u.seenBy));
         }
       });
+      client.subscribe('/user/queue/activity', (m) => onActivity(JSON.parse(m.body)));
       // Room list updates: a new public room, a deleted channel, or an invitation to a private one.
       client.subscribe('/topic/rooms', (m) => onRoomEvent(JSON.parse(m.body)));
       client.subscribe('/user/queue/rooms', (m) => onRoomEvent(JSON.parse(m.body)));
       // After a reconnect the server forgot our rooms, so re-join the current one.
       if (state.room) enterRoom(state.room, { keepMessages: true });
     };
-    client.onWebSocketClose = () => setStatus('reconnecting...', 'connecting');
+    client.onWebSocketClose = () => {
+      setStatus(state.waking ? 'waking up...' : 'reconnecting...', 'connecting');
+      // The free host sleeps when idle and takes up to a minute to wake: explain instead of looking broken.
+      if (!state.downTimer) {
+        state.downTimer = setTimeout(() => {
+          if (!client.connected) {
+            state.waking = true;
+            setStatus('waking up...', 'connecting');
+            showNotice('The free server may be waking up. This can take up to a minute. Reconnecting automatically...', false);
+          }
+        }, 10000);
+      }
+    };
     client.onStompError = (frame) => {
       const msg = frame.headers.message || 'Connection rejected';
       showNotice(msg, false);
@@ -527,6 +643,8 @@
     }
     rooms.forEach((room) => {
       const li = document.createElement('li');
+      li.dataset.roomId = room.id;
+      li.dataset.roomName = roomLabel(room);
       if (state.room && state.room.id === room.id) li.classList.add('active');
       const name = document.createElement('span');
       name.textContent = roomLabel(room);
@@ -535,10 +653,14 @@
       count.textContent = room.online;
       count.title = room.online + ' online';
       li.append(name, count);
+      const openAndViewed = state.room && state.room.id === room.id && viewing();
+      state.unread.set(room.id, openAndViewed ? 0 : (room.unread || 0));
+      paintBadge(li, state.unread.get(room.id));
       li.addEventListener('click', () => enterRoom(room));
       els.rooms.appendChild(li);
     });
     renderBrowse(allRooms);
+    updateTitle();
     // Keep the open channel's permissions current (you may have just been promoted or demoted).
     if (state.room) {
       const current = allRooms.find((r) => r.id === state.room.id);

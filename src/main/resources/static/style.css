@@ -66,6 +66,8 @@ form { display: flex; gap: 8px; }
 .sidebar form button { flex-shrink: 0; }
 #online li { justify-content: flex-start; gap: 4px; align-items: center; }
 .count { color: #8b93a7; font-size: 12px; }
+.unread { background: #e5484d; color: #fff; font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 999px; margin-left: auto; margin-right: 8px; }
+#notify-btn { margin: 6px 0; width: 100%; font-size: 12px; }
 .dot { color: #3ddc84; margin-right: 6px; }
 
 .badge { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: #3b3f52; }

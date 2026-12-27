@@ -29,7 +29,8 @@ public class AuthChannelInterceptor implements ChannelInterceptor {
 
     private static final Pattern ROOM_TOPIC = Pattern.compile("^/topic/room\\.(\\d{1,18})\\.(messages|presence|typing|roles)$");
     private static final Set<String> OTHER_ALLOWED = Set.of(
-            "/topic/rooms", "/user/queue/errors", "/user/queue/private", "/user/queue/rooms", "/user/queue/receipts");
+            "/topic/rooms", "/user/queue/errors", "/user/queue/private", "/user/queue/rooms", "/user/queue/receipts",
+            "/user/queue/activity");
 
     private final TokenService tokens;
     private final PresenceService presence;

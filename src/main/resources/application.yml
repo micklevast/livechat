@@ -25,6 +25,12 @@ management:
         include: health,info
 
 livechat:
+  # Old messages are deleted automatically (the newest 50 of every channel always stay).
+  retention:
+    enabled: true
+    days: 90
+    keep-newest-per-room: 50
+    batch-size: 500
   # New users are joined to this public channel on their first login.
   default-room: general
   # Comma-separated usernames that act as admins in every PUBLIC channel (so the built-in channels can be

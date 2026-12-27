@@ -1,6 +1,7 @@
 package com.vishal.livechat.repo;
 
 import com.vishal.livechat.domain.ChatMessage;
+import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
@@ -18,6 +19,29 @@ public interface MessageRepository extends JpaRepository<ChatMessage, Long> {
     List<ChatMessage> findByIdInAndRoomId(Collection<Long> ids, Long roomId);
 
     Optional<ChatMessage> findByIdAndRoomId(Long id, Long roomId);
+
+    /** Unread messages per joined channel for one user: later than their read marker, from other people, not deleted. */
+    @Query("""
+            select new com.vishal.livechat.repo.UnreadCount(m.roomId, count(m))
+            from ChatMessage m, RoomMember rm
+            where rm.username = :user and rm.roomId = m.roomId and rm.lastReadMessageId is not null
+              and m.id > rm.lastReadMessageId and lower(m.sender) <> :user and m.deletedAt is null
+            group by m.roomId
+            """)
+    List<UnreadCount> countUnreadByRoom(@Param("user") String lowerCaseUser);
+
+    /** The newest message id in a room, or 0 if it has none. */
+    @Query("select coalesce(max(m.id), 0) from ChatMessage m where m.roomId = :roomId")
+    Long maxIdInRoom(@Param("roomId") Long roomId);
+
+    /** Ids of a room's newest messages, newest first (the Pageable says how many). */
+    @Query("select m.id from ChatMessage m where m.roomId = :roomId order by m.id desc")
+    List<Long> findNewestIds(@Param("roomId") Long roomId, Pageable pageable);
+
+    /** Old messages the clean-up job may delete: below a protected id and older than the cutoff, oldest first. */
+    @Query("select m.id from ChatMessage m where m.roomId = :roomId and m.id < :belowId and m.sentAt < :cutoff order by m.id asc")
+    List<Long> findPurgeableIds(@Param("roomId") Long roomId, @Param("belowId") Long belowId,
+                                @Param("cutoff") Instant cutoff, Pageable pageable);
 
     /** Used when a channel is deleted. */
     @Modifying(flushAutomatically = true, clearAutomatically = true)

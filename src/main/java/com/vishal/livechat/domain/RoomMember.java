@@ -28,6 +28,10 @@ public class RoomMember {
     @Column(name = "member_role", nullable = false, length = 10)
     private RoomRole role = RoomRole.MEMBER;
 
+    /** The newest message id this member has read in the channel. Unread = later messages from other people. */
+    @Column(name = "last_read_message_id")
+    private Long lastReadMessageId;
+
     protected RoomMember() {
     }
 
@@ -60,5 +64,13 @@ public class RoomMember {
 
     public void setRole(RoomRole role) {
         this.role = role;
+    }
+
+    public Long getLastReadMessageId() {
+        return lastReadMessageId;
+    }
+
+    public void setLastReadMessageId(Long lastReadMessageId) {
+        this.lastReadMessageId = lastReadMessageId;
     }
 }

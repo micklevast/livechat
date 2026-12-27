@@ -24,8 +24,10 @@ Open it in two browser tabs, join the same room, and watch messages, "is typing"
 - Private messages (click a name, or type `/w name text`)
 - Last 50 messages loaded when you join a room (persisted)
 - **Real accounts:** register with a username and password (BCrypt-hashed), log in, log out. Usernames are unique ignoring case, and some names (`admin`, `system`, ...) are reserved
-- JWT issued at login (2 hours) and checked on every REST call and WebSocket connection. The page keeps it per tab, so a **refresh keeps you logged in**, and swaps it for a fresh one every 25 minutes, up to 24 hours after the original login
+- JWT issued at login (2 hours) and checked on every REST call and WebSocket connection. The page keeps it in the browser, so a **refresh keeps you logged in**, and so does **closing the tab for up to 10 minutes** (open the site again within 10 minutes and you are straight back in; after that you log in again). It swaps the token for a fresh one every 25 minutes, up to 24 hours after the original login. Logging out in one tab logs out the others
 - **Several tabs or devices per account** (up to 5 at once), all receiving your private messages
+- **Unread counts and notifications:** each channel in the sidebar shows a red badge with the number of unread messages, the tab title shows the total, e.g. `(3) LiveChat`, and you can turn on browser pop-ups (button in the sidebar, only works while the page is open). The server only tells your page *that* someone posted (channel id and sender), never the message text. Unread state is stored per member (`room_member.last_read_message_id`, migration V6).
+- **Automatic clean-up:** messages older than **90 days** are deleted automatically (the newest 50 of every channel always stay; accounts and channels are never deleted). It runs one minute after startup and every 6 hours. Tune with `livechat.retention.*`. Deleted messages cannot be recovered.
 - Abuse protection: per-network limits on creating accounts (10 per hour) and logging in (60 attempts per 10 minutes); 5 wrong passwords lock that username *for that network* for 15 minutes, so a stranger cannot lock you out; wrong username and wrong password give the same error
 - No third-party scripts: the STOMP client is bundled in `static/vendor/` (version pinned, checksum recorded)
 - Server-side validation, per-user rate limit (5 messages per 3 s), unique usernames
@@ -175,7 +177,7 @@ Free-tier terms change, so check each provider's current limits first.
 5. Set the health check path to `/actuator/health`.
 6. Open the Render URL. The page connects over `wss://` automatically.
 
-Notes for free tiers: the service sleeps after about 15 minutes without traffic, so the first load can take a minute or two. The Dockerfile already uses memory-friendly JVM flags and lazy initialisation for small instances.
+Notes for free tiers: the service sleeps after about 15 minutes without traffic, so the first load can take a minute or two. If you are already in the chat when it falls asleep, the page shows "waking up..." and reconnects by itself (no keep-alive pinger is used on purpose). The Dockerfile already uses memory-friendly JVM flags and lazy initialisation for small instances.
 
 ## Design decisions and trade-offs
 
@@ -189,10 +191,13 @@ Notes for free tiers: the service sleeps after about 15 minutes without traffic,
 
 ## Known limitations
 
+- Browser notifications only work while the page is open (real background push would need a service worker and a push service).
+
 - No password reset, email verification or "change password" yet, so a forgotten password cannot be recovered. Anyone can register (no email check); the per-network limit slows mass sign-ups but a CAPTCHA would be needed to stop determined abuse.
 - Logging out only clears the token in the browser. A copied token stays valid until it expires (2 hours, or up to 24 hours if it is kept refreshed); there is no server-side revocation list.
 - The per-network limits and lockouts are held in memory (per instance) and depend on `PROXY_HOPS` being right. Guessing the same account from many different networks is capped by a per-account ceiling (30 failures per hour), which also means a very determined attacker with many addresses could still lock an account for a while.
-- The token is kept in `sessionStorage` (per tab) so a refresh keeps you logged in. Any script injected into the page could read it; user text is always rendered with `textContent` to prevent that.
+- The login (token, username and a "last seen" time, never the password) is kept in the browser's `localStorage` so it survives a refresh and a closed tab for 10 minutes. Any script injected into the page could read it, so user text is always rendered with `textContent`. The 10-minute rule is enforced by the page; the token itself stays valid on the server for up to 2 hours, so a copied token is not cut off at 10 minutes.
+- All tabs of one browser share the same login, so you cannot be two different users in two tabs of the same browser (use a private window or another browser, which is what the manual test checklist assumes).
 - Admins cannot remove other members from a channel, and a person who leaves a private channel keeps any subscription their browser already has open until it reconnects. (Cutting a live subscription needs a broker that supports it.)
 - Deleted messages leave a tombstone ("This message was deleted") so ordering and replies stay readable. Deleting a channel is permanent: there is no undo.
 - Ownership cannot be transferred; the owner cannot leave, only delete the channel.

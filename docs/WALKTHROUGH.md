@@ -118,7 +118,7 @@ Registration is the same path with `AccountService.register`: reserved-name chec
 
 - **Promote and demote:** `ChannelAdminService.promote/demote` re-check that the caller is an admin, require the target to have joined, refuse to touch the owner, then flip `member_role` and the controller publishes a `RoleEvent` so open pages refresh their buttons.
 - **Delete a channel:** `ChannelAdminService.deleteChannel` refuses built-in channels (no owner), non-admins and a wrong typed name. It deletes receipts, then messages, then memberships, then the room, in one transaction (children first because of the foreign keys). The controller then tells members: everyone for a public channel, only the members for a private one.
-- **Staying logged in:** the page keeps the JWT in `sessionStorage`. On load it calls `POST /api/session/refresh`; the server issues a fresh token but keeps the original `auth_time` claim, and refuses once that is older than 24 hours.
+- **Staying logged in:** the page keeps the JWT, the username and a "last seen" time in `localStorage`. While a page is open it stamps "last seen" every 20 seconds (and as it is left). On load, if the stamp is under 10 minutes old, it calls `POST /api/session/refresh` and goes straight back into the chat; if it is older, it clears the storage and shows the login form. The server issues a fresh token but keeps the original `auth_time` claim, and refuses once that is older than 24 hours. Logging out removes the storage entry, and the `storage` event tells other open tabs to log out too.
 - **Several tabs:** `PresenceService` keeps a set of sessions per username. A person is "in a room" while any of their sessions is, so closing one tab does not announce a "left".
 - **Network limits:** `ClientIpResolver` reads the address `PROXY_HOPS` places from the right of `X-Forwarded-For` (the part your own proxy wrote, which a caller cannot forge), and `AuthThrottle` and the lockout in `AccountService` key on it.
 
@@ -150,3 +150,14 @@ Registration is the same path with `AccountService.register`: reserved-name chec
 - If a message "does nothing", check the destination string and whether the user joined the room first.
 - `curl http://localhost:8080/actuator/health` confirms the app is up.
 - H2 is in memory, so restarting the app clears all history in dev.
+
+
+## Unread counts, notifications, clean-up and the cold-start message
+
+**Unread counts (.NET view: a "last read" watermark per user and channel).** `room_member.last_read_message_id` (migration V6) is the newest message a member has read. Unread = messages in that channel with a higher id, written by someone else, not deleted. `MessageRepository.countUnreadByRoom` returns the counts for all of a user's channels in one query and `RoomService.listVisible` puts them in `RoomResponse.unread`. A new member starts at the current newest id, so history from before they joined is not unread. The existing "seen" message from the page (`/app/chat.seen`) also calls `RoomService.markRead`, which only moves the watermark forward.
+
+**Live updates.** After saving a message, `ChatController.send` calls `announceActivity`: for every other online member it sends an `ActivityEvent(roomId, messageId, sender)` to the private queue `/user/queue/activity` (like `Clients.User(x).SendAsync` in SignalR). It carries no text. The page (`onActivity` in `app.js`) adds one to that channel's badge unless you are looking at that channel, updates the tab title and, if you allowed notifications, shows a `Notification`. `/user/queue/activity` is in the whitelist in `AuthChannelInterceptor`.
+
+**Clean-up (.NET view: a `BackgroundService` with a timer).** `RetentionService` is annotated `@Scheduled`; `@EnableScheduling` on the application class switches scheduling on. It deletes messages (and their receipts) older than `livechat.retention.days` but never the newest `keep-newest-per-room` of a channel, in batches of `batch-size`, each batch in its own transaction (`TransactionTemplate`). It runs 1 minute after start and then every 6 hours because the free host sleeps.
+
+**Cold start.** Render's free service sleeps after 15 idle minutes. If the socket drops and does not come back within 10 seconds, `client.onWebSocketClose` in `app.js` switches the badge to "waking up..." and shows an explanation; the STOMP client keeps retrying and the badge turns green by itself.

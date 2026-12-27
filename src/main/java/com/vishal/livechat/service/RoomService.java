@@ -6,6 +6,8 @@ import com.vishal.livechat.domain.RoomVisibility;
 import com.vishal.livechat.dto.Dtos.RoomResponse;
 import com.vishal.livechat.repo.AccountRepository;
 import com.vishal.livechat.repo.MemberRepository;
+import com.vishal.livechat.repo.MessageRepository;
+import com.vishal.livechat.repo.UnreadCount;
 import com.vishal.livechat.repo.RoomRepository;
 import com.vishal.livechat.service.RoomPermissions.Role;
 import java.util.List;
@@ -34,6 +36,7 @@ public class RoomService {
     private final RoomRepository rooms;
     private final MemberRepository members;
     private final AccountRepository accounts;
+    private final MessageRepository messages;
     private final PresenceService presence;
     private final RoomPermissions permissions;
     private final int maxRooms;
@@ -41,12 +44,13 @@ public class RoomService {
 
     // Constructor injection: Spring passes in the registered beans (like ASP.NET Core DI).
     public RoomService(RoomRepository rooms, MemberRepository members, AccountRepository accounts,
-                       PresenceService presence, RoomPermissions permissions,
+                       MessageRepository messages, PresenceService presence, RoomPermissions permissions,
                        @Value("${livechat.limits.max-rooms}") int maxRooms,
                        @Value("${livechat.default-room:general}") String defaultRoom) {
         this.rooms = rooms;
         this.members = members;
         this.accounts = accounts;
+        this.messages = messages;
         this.presence = presence;
         this.permissions = permissions;
         this.maxRooms = maxRooms;
@@ -62,15 +66,18 @@ public class RoomService {
     public List<RoomResponse> listVisible(String username) {
         if (username == null) {
             return rooms.findByVisibilityOrderByNameAsc(RoomVisibility.PUBLIC).stream()
-                    .map(room -> toResponse(room, false, null, false)).toList();
+                    .map(room -> toResponse(room, false, null, false, 0)).toList();
         }
         String key = lower(username);
         Map<Long, RoomMember> mine = members.findByUsername(key).stream()
                 .collect(Collectors.toMap(RoomMember::getRoomId, Function.identity()));
+        Map<Long, Long> unread = messages.countUnreadByRoom(key).stream()
+                .collect(Collectors.toMap(UnreadCount::roomId, UnreadCount::count));
         return rooms.findVisibleTo(key, RoomVisibility.PUBLIC).stream().map(room -> {
             RoomMember membership = mine.get(room.getId());
             Role role = permissions.roleFor(room, username, membership);
-            return toResponse(room, membership != null, role, permissions.isAdmin(room, role, username));
+            int count = membership == null ? 0 : (int) Math.min(unread.getOrDefault(room.getId(), 0L), 1000L);
+            return toResponse(room, membership != null, role, permissions.isAdmin(room, role, username), count);
         }).toList();
     }
 
@@ -85,8 +92,10 @@ public class RoomService {
         }
         RoomVisibility kind = visibility == null ? RoomVisibility.PUBLIC : RoomVisibility.valueOf(visibility);
         Room saved = rooms.save(new Room(trimmed, owner, kind));
-        members.save(RoomMember.admin(saved.getId(), lower(owner)));   // the creator has joined, as admin
-        return toResponse(saved, true, Role.OWNER, true);
+        RoomMember creator = RoomMember.admin(saved.getId(), lower(owner));
+        creator.setLastReadMessageId(0L);
+        members.save(creator);   // the creator has joined, as admin
+        return toResponse(saved, true, Role.OWNER, true, 0);
     }
 
     /** True if the room exists and the user (null = anonymous) may see and use it. */
@@ -123,10 +132,10 @@ public class RoomService {
         Room room = requireAccessible(roomId, username);   // a private channel without an invitation stops here
         String key = lower(username);
         if (!members.existsByRoomIdAndUsername(roomId, key)) {
-            members.save(new RoomMember(roomId, key));
+            members.save(newMember(roomId, key));
         }
         Role role = permissions.roleOf(room, username);
-        return toResponse(room, true, role, permissions.isAdmin(room, role, username));
+        return toResponse(room, true, role, permissions.isAdmin(room, role, username), 0);
     }
 
     /**
@@ -141,7 +150,7 @@ public class RoomService {
                     "You created this channel, so you cannot leave it. Delete the channel instead.");
         }
         members.deleteByRoomIdAndUsername(roomId, lower(username));
-        return toResponse(room, false, null, permissions.isAdmin(room, null, username));
+        return toResponse(room, false, null, permissions.isAdmin(room, null, username), 0);
     }
 
     /** On a user's very first login (no channels yet), join them to the default public channel. */
@@ -151,7 +160,7 @@ public class RoomService {
         if (members.countByUsername(key) == 0) {
             rooms.findByNameIgnoreCase(defaultRoom)
                     .filter(room -> room.getVisibility() == RoomVisibility.PUBLIC)
-                    .ifPresent(room -> members.save(new RoomMember(room.getId(), key)));
+                    .ifPresent(room -> members.save(newMember(room.getId(), key)));
         }
     }
 
@@ -172,9 +181,9 @@ public class RoomService {
             throw ChatException.notFound("USER_NOT_FOUND", "No registered user named '" + newMember + "'");
         }
         if (!members.existsByRoomIdAndUsername(roomId, key)) {
-            members.save(new RoomMember(roomId, key));
+            members.save(newMember(roomId, key));
         }
-        return toResponse(room, true, Role.MEMBER, false);   // from the invitee's point of view
+        return toResponse(room, true, Role.MEMBER, false, 0);   // from the invitee's point of view
     }
 
     private boolean accessible(Room room, String username) {
@@ -184,9 +193,34 @@ public class RoomService {
         return username != null && members.existsByRoomIdAndUsername(room.getId(), lower(username));
     }
 
-    private RoomResponse toResponse(Room room, boolean member, Role role, boolean admin) {
+    // ---- unread tracking ----
+
+    /** A new member starts with "everything so far is read": history from before they joined is not unread. */
+    private RoomMember newMember(Long roomId, String lowerName) {
+        RoomMember member = new RoomMember(roomId, lowerName);
+        member.setLastReadMessageId(messages.maxIdInRoom(roomId));
+        return member;
+    }
+
+    /** The user has read the channel up to this message id (never moves backwards, never past the newest message). */
+    @Transactional
+    public void markRead(Long roomId, String username, Long upToMessageId) {
+        if (upToMessageId == null || upToMessageId <= 0) {
+            return;
+        }
+        long newest = messages.maxIdInRoom(roomId);
+        members.advanceLastRead(roomId, lower(username), Math.min(upToMessageId, newest));
+    }
+
+    /** Lower-case names of everyone who has joined the channel (who should hear about new activity). */
+    @Transactional(readOnly = true)
+    public List<String> memberNames(Long roomId) {
+        return members.findUsernamesByRoomId(roomId);
+    }
+
+    private RoomResponse toResponse(Room room, boolean member, Role role, boolean admin, int unread) {
         return new RoomResponse(room.getId(), room.getName(), presence.onlineCount(room.getId()),
-                room.getVisibility().name(), room.getOwner(), member, role == null ? null : role.name(), admin);
+                room.getVisibility().name(), room.getOwner(), member, role == null ? null : role.name(), admin, unread);
     }
 
     private static String lower(String username) {

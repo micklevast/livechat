@@ -50,7 +50,14 @@ public final class Dtos {
      * admin = the asking user may moderate it (owner, admin, or a site admin in a public channel).
      */
     public record RoomResponse(Long id, String name, int online, String visibility, String owner, boolean member,
-                               String role, boolean admin) {
+                               String role, boolean admin, int unread) {
+    }
+
+    /**
+     * Sent to a channel's activity topic whenever someone posts: who and which message, never the text.
+     * Members' pages use it to count unread messages and to show notifications for channels they are not viewing.
+     */
+    public record ActivityEvent(Long roomId, Long messageId, String sender) {
     }
 
     public record MemberResponse(String username, String role) {

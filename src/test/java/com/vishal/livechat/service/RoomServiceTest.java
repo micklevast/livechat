@@ -15,6 +15,7 @@ import com.vishal.livechat.domain.RoomVisibility;
 import com.vishal.livechat.dto.Dtos.RoomResponse;
 import com.vishal.livechat.repo.AccountRepository;
 import com.vishal.livechat.repo.MemberRepository;
+import com.vishal.livechat.repo.MessageRepository;
 import com.vishal.livechat.repo.RoomRepository;
 import java.util.List;
 import java.util.Optional;
@@ -35,6 +36,8 @@ class RoomServiceTest {
     private MemberRepository members;
     @Mock
     private AccountRepository accounts;
+    @Mock
+    private MessageRepository messages;
 
     private RoomService service;
 
@@ -42,7 +45,7 @@ class RoomServiceTest {
     void setUp() {
         // The real permission rules run on top of the mocked repositories.
         RoomPermissions permissions = new RoomPermissions(members, "siteboss");
-        service = new RoomService(rooms, members, accounts, new PresenceService(), permissions, 3, "general");
+        service = new RoomService(rooms, members, accounts, messages, new PresenceService(), permissions, 3, "general");
     }
 
     private static Room room(long id, String name, String owner, RoomVisibility visibility) {
