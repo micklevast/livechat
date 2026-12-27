@@ -6,3 +6,6 @@ target/
 *.log
 .env
 HELP.md
+
+# local-only settings (see config/application.yml)
+/config/
