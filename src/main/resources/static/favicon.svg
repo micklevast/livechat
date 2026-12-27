@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="LiveChat">
+  <defs>
+    <linearGradient id="bubble" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#6c97ff"/>
+      <stop offset="1" stop-color="#3a5bd9"/>
+    </linearGradient>
+  </defs>
+  <!-- app tile -->
+  <rect width="64" height="64" rx="14" fill="#0f1420"/>
+  <!-- speech bubble with a tail on the lower left -->
+  <rect x="7" y="11" width="50" height="33" rx="9" fill="url(#bubble)"/>
+  <path d="M15 42h14L16 55z" fill="#3f63e0"/>
+  <!-- typing dots: the "live" part -->
+  <circle cx="21" cy="27.5" r="3.6" fill="#fff"/>
+  <circle cx="32" cy="27.5" r="3.6" fill="#fff"/>
+  <circle cx="43" cy="27.5" r="3.6" fill="#fff"/>
+  <!-- green "seen" badge, the same colour as the message ticks -->
+  <circle cx="49" cy="47" r="11" fill="#3ddc84" stroke="#0f1420" stroke-width="3"/>
+  <path d="M43.5 47.2l4 4 7-8.2" fill="none" stroke="#0f1420" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
