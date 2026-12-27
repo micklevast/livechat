@@ -7,17 +7,27 @@ Open it in two browser tabs, join the same room, and watch messages, "is typing"
 ## Features
 
 - **Channels you join:** the sidebar shows only the channels you have joined. A **Browse public channels** dropdown lists the public ones you have not joined; picking one joins it. Public channels can be left again.
-- **Public and private channels,** chosen from a dropdown when you create one. A private channel is invisible to non-members; the owner invites people by username
+- **Public and private channels,** chosen from a dropdown when you create one. A private channel is invisible to non-members; admins invite people by username
+- **Channel roles** (like a WhatsApp group): the creator is the **owner**, admins can promote and demote other admins (never the owner), delete anyone's messages, invite to private channels and delete the channel. A **Members** panel lists everyone with role badges
+- **Edit and delete messages:** edit your own within 15 minutes ("(edited)" shows for everyone); delete your own any time; admins can delete anyone's ("Removed by ..."). The text is erased from the database
+- **Delete a channel** (admins, after typing its name): removes its messages, receipts and memberships and tells members live. The built-in channels can never be deleted
+- **Leave** any channel you did not create. Leaving a private channel needs a new invitation to return
+- **Site admins** (configured usernames) can moderate every *public* channel, including the built-in ones, but have no access to private channels
 - New users start in the default `general` channel; new public channels appear in everyone's Browse list instantly
 - Live online counts per channel
+- **Works on phones:** the channel list is a slide-in drawer over the chat (it opens on login, closes when you pick a channel, tap outside or press Esc). On desktop the ☰ button collapses the sidebar and remembers your choice
+- Custom app icon (`favicon.svg`: a chat bubble with typing dots and a green "seen" badge) and a signature footer
+- **Message ticks** on your own messages: ✓ sent, grey ✓✓ delivered (at least one other person's browser received it), green ✓✓ seen (at least one other person viewed it; hover to see who). Saved in the database, so they survive a refresh, and messages sent while someone is offline turn green when they next open the channel. Only the author learns who saw a message
 - Real-time messages delivered only to the room's members
 - Presence: join/leave notices and an online-users list per room
 - "Someone is typing..." for everyone in the room: "A is typing", "A and B are typing", "A, B and 2 others are typing", plus a tag next to the name in the online list
 - Private messages (click a name, or type `/w name text`)
 - Last 50 messages loaded when you join a room (persisted)
 - **Real accounts:** register with a username and password (BCrypt-hashed), log in, log out. Usernames are unique ignoring case, and some names (`admin`, `system`, ...) are reserved
-- JWT issued at login and checked on every REST call and WebSocket connection
-- Brute-force protection: 5 wrong passwords lock that username for 15 minutes; wrong username and wrong password give the same error
+- JWT issued at login (2 hours) and checked on every REST call and WebSocket connection. The page keeps it per tab, so a **refresh keeps you logged in**, and swaps it for a fresh one every 25 minutes, up to 24 hours after the original login
+- **Several tabs or devices per account** (up to 5 at once), all receiving your private messages
+- Abuse protection: per-network limits on creating accounts (10 per hour) and logging in (60 attempts per 10 minutes); 5 wrong passwords lock that username *for that network* for 15 minutes, so a stranger cannot lock you out; wrong username and wrong password give the same error
+- No third-party scripts: the STOMP client is bundled in `static/vendor/` (version pinned, checksum recorded)
 - Server-side validation, per-user rate limit (5 messages per 3 s), unique usernames
 - Auto-reconnect with heartbeats on the client
 
@@ -46,14 +56,35 @@ STOMP destinations:
 | client to server | `/app/chat.send/{roomId}` | `{"text":"hello"}` |
 | client to server | `/app/chat.typing/{roomId}` | none |
 | client to server | `/app/chat.private` | `{"to":"bob","text":"hi"}` |
+| client to server | `/app/chat.delivered/{roomId}` | `{"messageIds":[12,13]}` (my browser received these) |
+| client to server | `/app/chat.seen/{roomId}` | `{"upToMessageId":13}` (I have viewed everything up to here) |
+| server to the author only | `/user/queue/receipts` | `{roomId, updates:[{messageId, status, seenBy}]}` |
 | server to room | `/topic/room.{id}.messages` | message |
 | server to room | `/topic/room.{id}.presence` | `{type, user, onlineUsers}` |
 | server to room | `/topic/room.{id}.typing` | `{user}` |
+| server to room | `/topic/room.{id}.roles` | `{roomId, username, role}` (someone was promoted or demoted) |
 | server to one user | `/user/queue/private`, `/user/queue/errors` | private message / error |
 
-Also: `/topic/rooms` (a public room was created) and `/user/queue/rooms` (you were invited to a room, or your private room was created).
+Edits and deletions of messages are published on `/topic/room.{id}.messages` too (the same message with `edited` or `deleted` set).
+Also: `/topic/rooms` and `/user/queue/rooms` carry channel events: a public channel was created, you were invited to one, or a channel was deleted (`{"type":"DELETED",...}`).
 
-REST: `POST /api/register`, `POST /api/login` (both take `{"username","password"}` and return a JWT), `GET /api/rooms` (each room has a `member` flag), `POST /api/rooms` (needs token; body `{"name":"x","visibility":"PUBLIC|PRIVATE"}`), `POST /api/rooms/{id}/join`, `DELETE /api/rooms/{id}/membership` (public only), `GET /api/rooms/{id}/messages?limit=50`, `GET /api/rooms/{id}/members`, `POST /api/rooms/{id}/members` (owner only), `GET /actuator/health`.
+REST (all take a `Bearer` token except register, login and reading public data):
+
+| Endpoint | Purpose |
+|---|---|
+| `POST /api/register`, `POST /api/login` | body `{"username","password"}`, returns a JWT |
+| `POST /api/session/refresh` | swaps a valid token for a fresh one (limited to 24 h after the original login) |
+| `GET /api/rooms` | channels you can see; each has `member`, `role` and `admin` for you |
+| `POST /api/rooms` | create `{"name","visibility":"PUBLIC\|PRIVATE"}` |
+| `POST /api/rooms/{id}/join`, `DELETE /api/rooms/{id}/membership` | join / leave (owners cannot leave) |
+| `DELETE /api/rooms/{id}?confirmName=NAME` | delete a channel (admins; built-ins refused) |
+| `GET /api/rooms/{id}/members` | members with roles |
+| `POST /api/rooms/{id}/members` | invite to a private channel (admins) |
+| `POST /api/rooms/{id}/admins`, `DELETE /api/rooms/{id}/admins/{username}` | promote / demote (admins; the owner is protected) |
+| `GET /api/rooms/{id}/messages?limit=50` | history |
+| `PATCH /api/rooms/{id}/messages/{messageId}` | edit your own message |
+| `DELETE /api/rooms/{id}/messages/{messageId}` | delete your own, or any as an admin |
+| `GET /actuator/health` | health check |
 
 ## Room access rules (enforced on the server)
 
@@ -64,10 +95,25 @@ REST: `POST /api/register`, `POST /api/login` (both take `{"username","password"
 | Subscribe to its topics (STOMP) | any logged-in user | members only (checked on every SUBSCRIBE frame) |
 | Join and send | any logged-in user | members only |
 | Join (adds it to your sidebar) | anyone logged in, via the Browse dropdown | by invitation only |
-| Leave | yes | not supported yet |
-| Invite people | not applicable | owner only |
+| Leave | yes (not the owner) | yes (not the owner); needs a new invitation to return |
+| Invite people | not applicable | admins |
 
 A non-member gets the same "not found" as for a room that does not exist, so private room ids are not revealed. Only the destinations listed above can be subscribed to; anything else is refused.
+
+### Roles
+
+| Action | Member | Admin | Owner | Site admin (public channels only) |
+|---|---|---|---|---|
+| Send, edit own (15 min), delete own messages | yes | yes | yes | yes |
+| Delete anyone's message | no | yes | yes | yes |
+| Invite to a private channel | no | yes | yes | no (no access to private channels) |
+| Promote a member to admin | no | yes | yes | yes |
+| Demote an admin | no | yes | yes (never themselves) | yes |
+| Demote the owner | never | never | never | never |
+| Delete the channel (name typed to confirm) | no | yes | yes | yes, but never the built-in channels |
+| Leave | yes | yes | no (delete instead) | not applicable |
+
+The owner is the person who created the channel. Built-in channels (`general`, `java-help`, `random`) have no owner, so only site admins moderate them.
 
 ## Run locally
 
@@ -96,6 +142,12 @@ Run the tests (unit tests plus a real two-client WebSocket integration test):
 | `livechat.auth.bcrypt-strength` | BCrypt cost factor (each +1 doubles hashing time) | 10 |
 | `livechat.auth.max-failed-logins`, `lockout-minutes` | Failed logins per username before a lockout, and its length | 5 and 15 |
 | `livechat.auth.reserved-usernames` | Comma-separated names nobody can register | admin, system, ... |
+| `livechat.auth.register-per-ip-per-hour`, `login-per-ip-per-10min` | Per-network limits on creating accounts and on login attempts | 10 and 60 |
+| `livechat.jwt.ttl-hours`, `max-session-hours` | Token lifetime, and the longest a session can be refreshed after the original login | 2 and 24 |
+| `SITE_ADMINS` | Comma-separated usernames that moderate every public channel, for example `vishalcr7` | none |
+| `PROXY_HOPS` | Number of trusted proxies in front of the app, used to find the real client IP for the per-network limits (0 = ignore `X-Forwarded-For`) | 1 in `prod`, 0 locally |
+| `livechat.limits.edit-window-minutes` | How long a message can be edited | 15 |
+| `livechat.limits.max-sessions-per-user` | Tabs or devices one account may have open | 5 |
 | `ALLOWED_ORIGINS` | Extra WebSocket origins, comma separated | same origin only |
 
 ## Docker
@@ -118,6 +170,8 @@ Free-tier terms change, so check each provider's current limits first.
    - `DB_URL` = `jdbc:postgresql://<host>/<db>?sslmode=require`
    - `DB_USER`, `DB_PASSWORD`
    - `LIVECHAT_JWT_SECRET` = a long random string (for example `openssl rand -base64 48`)
+   - optional: `SITE_ADMINS` = your username, so you can moderate the built-in channels
+   - optional: `PROXY_HOPS` (default 1). The per-network limits use the `X-Forwarded-For` header written by Render's proxy. If everyone seems to share one limit, or the limits never trigger, check this value
 5. Set the health check path to `/actuator/health`.
 6. Open the Render URL. The page connects over `wss://` automatically.
 
@@ -135,32 +189,35 @@ Notes for free tiers: the service sleeps after about 15 minutes without traffic,
 
 ## Known limitations
 
-- No password reset, email verification or "change password" yet, so a forgotten password cannot be recovered. Anyone can register (no email check), so a public deployment should add a registration limit or CAPTCHA.
-- Logging out only clears the token in the browser. A copied token stays valid until it expires (12 hours); there is no server-side revocation or refresh token yet.
-- The failed-login lockout is per username and held in memory (per instance). It can be used to lock someone else out of their account for 15 minutes; a per-IP limit would help.
-- One connection per account at a time (a second tab or device is refused).
-- The token lives in page memory, so refreshing the page logs you out.
-- Members cannot be removed from, or leave, a private room yet. (Removing someone would also need the server to cut their existing subscriptions, which the simple broker cannot do without closing their connection.)
+- No password reset, email verification or "change password" yet, so a forgotten password cannot be recovered. Anyone can register (no email check); the per-network limit slows mass sign-ups but a CAPTCHA would be needed to stop determined abuse.
+- Logging out only clears the token in the browser. A copied token stays valid until it expires (2 hours, or up to 24 hours if it is kept refreshed); there is no server-side revocation list.
+- The per-network limits and lockouts are held in memory (per instance) and depend on `PROXY_HOPS` being right. Guessing the same account from many different networks is capped by a per-account ceiling (30 failures per hour), which also means a very determined attacker with many addresses could still lock an account for a while.
+- The token is kept in `sessionStorage` (per tab) so a refresh keeps you logged in. Any script injected into the page could read it; user text is always rendered with `textContent` to prevent that.
+- Admins cannot remove other members from a channel, and a person who leaves a private channel keeps any subscription their browser already has open until it reconnects. (Cutting a live subscription needs a broker that supports it.)
+- Deleted messages leave a tombstone ("This message was deleted") so ordering and replies stay readable. Deleting a channel is permanent: there is no undo.
+- Ownership cannot be transferred; the owner cannot leave, only delete the channel.
 - Room names are unique across public and private rooms, so a duplicate-name error can reveal that a private room with that name exists.
 - Typing and presence are per instance; there is no unread count per room.
+- Ticks follow the "any recipient" rule: one other person is enough for grey or green, unlike WhatsApp groups where everyone must receive or see it. "Delivered" means the browser received it live; people who are in another channel only get it when they open this one. Private (`/w`) messages are not stored and have no ticks.
+- Receipt reports from the browser are not rate limited; a modified client could send many of them (each is a small bounded database query).
 - Presence and rate limits are per instance (not shared across servers).
-- No message edit or delete, no read receipts, no file sharing.
-- The STOMP client library is loaded from a CDN.
+- No file sharing, reactions or message threads.
 
 ## Project layout
 
 ```
 src/main/java/com/vishal/livechat
-  config/   WebSocketConfig, AuthChannelInterceptor, StompPrincipal
-  web/      AuthController, RoomController, ChatController, RestExceptionHandler
-  service/  MessageService, RoomService, PresenceService, TokenService, RateLimiter, ChatException
+  config/   WebSocketConfig, AuthChannelInterceptor, PasswordConfig, ProductionConfigCheck, StompPrincipal
+  web/      AuthController, RoomController, ChatController, ClientIpResolver, RestExceptionHandler
+  service/  RoomService, ChannelAdminService, RoomPermissions, MessageService, ReceiptService, AccountService,
+            AuthThrottle, TokenService, PresenceService, RateLimiter, ChatException
   event/    WebSocketEventListener (disconnects)
-  domain/   Room, ChatMessage (JPA entities)
-  repo/     RoomRepository, MessageRepository
+  domain/   Room, RoomMember, ChatMessage, MessageReceipt, UserAccount (JPA entities)
+  repo/     Spring Data repositories
   dto/      Dtos (request/response records)
 src/main/resources
-  static/   index.html, app.js, style.css
-  db/migration/V1__init.sql
+  static/   index.html, app.js, style.css, favicon.svg, vendor/ (bundled STOMP library)
+  db/migration/  V1 rooms and messages, V2 access, V3 accounts, V4 receipts, V5 roles and message edits
 ```
 
 See [docs/WALKTHROUGH.md](docs/WALKTHROUGH.md) for a guided tour written for .NET developers.

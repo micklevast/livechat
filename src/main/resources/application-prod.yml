@@ -16,5 +16,8 @@ server:
   forward-headers-strategy: framework
 
 livechat:
+  proxy:
+    # Render puts one proxy in front of the app. Raise or lower this if the per-IP limits misbehave.
+    hops: ${PROXY_HOPS:1}
   jwt:
     secret: ${LIVECHAT_JWT_SECRET}   # no default: the app refuses to start without it

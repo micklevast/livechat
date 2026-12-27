@@ -93,6 +93,35 @@ The point to remember: **hiding something in the UI is not security.** Every rul
 
 Registration is the same path with `AccountService.register`: reserved-name check, duplicate check (case-insensitive, backed by a unique database key for races), then `encoder.encode(password)` and save.
 
+## 4d. Trace the ticks on one message
+
+1. Alice sends; `ChatController.send` saves it and broadcasts it with `status: "SENT"`. Alice's page shows one tick (`applyTicks` in app.js).
+2. Bob's browser receives it on the room topic and, in `onIncoming`, publishes `/app/chat.delivered/{room}` with the message id.
+3. `ChatController.delivered` calls `ReceiptService.markDelivered`, which creates a `message_receipt` row (message, "bob", `delivered_at`) unless one exists. Messages Bob wrote himself are ignored.
+4. The service returns a `Notice` per changed message: the author's name plus `{messageId, status, seenBy}`, where `ReceiptStatus` works out SENT, DELIVERED or SEEN from all receipts of that message.
+5. `notifySenders` groups notices by author and sends them to `/user/queue/receipts` for that author only (never to the room). Alice's page calls `setTicks`, so the tick turns into a grey double tick.
+6. When Bob's window is visible and focused (`viewing()`), his page publishes `/app/chat.seen/{room}` with the newest message id. `markSeen` finds every earlier unseen message from others, sets `seen_at`, and the tick turns green with a tooltip listing who saw it.
+7. If Bob was offline, nothing happened at step 2. When he opens the channel, the history load plus his own JOINED event triggers `markSeen`, so the tick turns green then.
+8. After a refresh, `MessageService.history` reads the receipts for the reader's own messages, so the ticks come back from the database. Other people's messages carry no receipt data.
+
+## 4e. Trace an admin deleting someone else's message
+
+1. The admin clicks the bin icon (shown by `renderActions` in app.js only because the channel list said `admin: true`). The page calls `DELETE /api/rooms/{id}/messages/{messageId}`.
+2. `RoomController.deleteMessage` checks the token, then `MessageService.delete`.
+3. `MessageService.delete` first calls `RoomService.requireAccessible` (can this user even see the channel?), loads the message, and allows the delete only if the caller is the author OR `RoomPermissions.isAdmin(room, caller)` is true.
+4. `isAdmin` is the single place that decides "who may moderate here": the owner (from `room.owner`), a member whose `member_role` is ADMIN, or a configured site admin in a PUBLIC channel.
+5. The message is soft-deleted: `ChatMessage.markDeleted` blanks the text and records who did it. The row stays so ordering and receipts keep working.
+6. The controller broadcasts the updated message on the room's topic. Every open page finds the row by id in `state.rows` and `renderMessage` shows "Removed by <admin>".
+7. Everything above is re-checked on the server each time. Hiding the button in the page is only a convenience: a modified client that calls the endpoint anyway gets a 403.
+
+## 4f. Roles, channel deletion and sessions in one paragraph each
+
+- **Promote and demote:** `ChannelAdminService.promote/demote` re-check that the caller is an admin, require the target to have joined, refuse to touch the owner, then flip `member_role` and the controller publishes a `RoleEvent` so open pages refresh their buttons.
+- **Delete a channel:** `ChannelAdminService.deleteChannel` refuses built-in channels (no owner), non-admins and a wrong typed name. It deletes receipts, then messages, then memberships, then the room, in one transaction (children first because of the foreign keys). The controller then tells members: everyone for a public channel, only the members for a private one.
+- **Staying logged in:** the page keeps the JWT in `sessionStorage`. On load it calls `POST /api/session/refresh`; the server issues a fresh token but keeps the original `auth_time` claim, and refuses once that is older than 24 hours.
+- **Several tabs:** `PresenceService` keeps a set of sessions per username. A person is "in a room" while any of their sessions is, so closing one tab does not announce a "left".
+- **Network limits:** `ClientIpResolver` reads the address `PROXY_HOPS` places from the right of `X-Forwarded-For` (the part your own proxy wrote, which a caller cannot forge), and `AuthThrottle` and the lockout in `AccountService` key on it.
+
 ## 5. Things that will look unfamiliar
 
 - **No `Startup`/`Program` wiring code.** Auto-configuration plus classpath scanning registers things for you. Run with `--debug` to see what was configured and why.

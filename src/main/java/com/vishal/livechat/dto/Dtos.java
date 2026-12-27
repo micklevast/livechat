@@ -44,8 +44,28 @@ public final class Dtos {
     public record LoginResponse(String token, String username) {
     }
 
-    /** member = the asking user has joined this channel (it shows in their sidebar). */
-    public record RoomResponse(Long id, String name, int online, String visibility, String owner, boolean member) {
+    /**
+     * member = the asking user has joined this channel (it shows in their sidebar).
+     * role = OWNER, ADMIN or MEMBER for the asking user (null if they have not joined).
+     * admin = the asking user may moderate it (owner, admin, or a site admin in a public channel).
+     */
+    public record RoomResponse(Long id, String name, int online, String visibility, String owner, boolean member,
+                               String role, boolean admin) {
+    }
+
+    public record MemberResponse(String username, String role) {
+    }
+
+    /** Sent to a channel's roles topic when somebody is promoted or demoted. */
+    public record RoleEvent(Long roomId, String username, String role) {
+    }
+
+    /** type is DELETED when a channel has been removed. Carries no message content. */
+    public record RoomEvent(String type, Long roomId, String name, String by) {
+    }
+
+    public record EditMessageRequest(
+            @NotBlank @Size(max = 500, message = "must be at most 500 characters") String text) {
     }
 
     // ---- STOMP payloads from the client ----
@@ -56,7 +76,26 @@ public final class Dtos {
     }
 
     // ---- STOMP payloads to clients (sentAt is an ISO-8601 string, easy for JavaScript) ----
-    public record MessageResponse(Long id, Long roomId, String sender, String text, String sentAt) {
+    /**
+     * status is SENT, DELIVERED or SEEN and only filled in for the reader's OWN messages (null for
+     * other people's); seenBy lists who has seen it, again only for the sender.
+     */
+    public record MessageResponse(Long id, Long roomId, String sender, String text, String sentAt,
+                                  String status, List<String> seenBy,
+                                  boolean edited, boolean deleted, String deletedBy) {
+    }
+
+    // ---- receipts ("ticks") ----
+    public record DeliveredRequest(List<Long> messageIds) {
+    }
+
+    public record SeenRequest(Long upToMessageId) {
+    }
+
+    public record ReceiptUpdate(Long messageId, String status, List<String> seenBy) {
+    }
+
+    public record ReceiptEvent(Long roomId, List<ReceiptUpdate> updates) {
     }
 
     public record PresenceEvent(String type, Long roomId, String user, List<String> onlineUsers) {

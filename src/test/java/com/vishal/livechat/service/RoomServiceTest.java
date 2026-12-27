@@ -10,6 +10,7 @@ import static org.mockito.Mockito.when;
 
 import com.vishal.livechat.domain.Room;
 import com.vishal.livechat.domain.RoomMember;
+import com.vishal.livechat.domain.RoomRole;
 import com.vishal.livechat.domain.RoomVisibility;
 import com.vishal.livechat.dto.Dtos.RoomResponse;
 import com.vishal.livechat.repo.AccountRepository;
@@ -17,6 +18,7 @@ import com.vishal.livechat.repo.MemberRepository;
 import com.vishal.livechat.repo.RoomRepository;
 import java.util.List;
 import java.util.Optional;
+import org.assertj.core.groups.Tuple;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -38,7 +40,9 @@ class RoomServiceTest {
 
     @BeforeEach
     void setUp() {
-        service = new RoomService(rooms, members, accounts, new PresenceService(), 3, "general");
+        // The real permission rules run on top of the mocked repositories.
+        RoomPermissions permissions = new RoomPermissions(members, "siteboss");
+        service = new RoomService(rooms, members, accounts, new PresenceService(), permissions, 3, "general");
     }
 
     private static Room room(long id, String name, String owner, RoomVisibility visibility) {
@@ -54,7 +58,7 @@ class RoomServiceTest {
     // ---- create ----
 
     @Test
-    void privateRoomMakesTheOwnerAMember() {
+    void privateRoomMakesTheOwnerAnAdminMember() {
         when(rooms.count()).thenReturn(0L);
         when(rooms.existsByNameIgnoreCase("secret")).thenReturn(false);
         when(rooms.save(any(Room.class))).thenAnswer(inv -> {
@@ -67,7 +71,10 @@ class RoomServiceTest {
 
         assertThat(created.visibility()).isEqualTo("PRIVATE");
         assertThat(created.owner()).isEqualTo("Olivia");
-        verify(members).save(argThat((RoomMember m) -> m.getRoomId() == 7L && m.getUsername().equals("olivia")));
+        assertThat(created.role()).isEqualTo("OWNER");
+        assertThat(created.admin()).isTrue();
+        verify(members).save(argThat((RoomMember m) -> m.getRoomId() == 7L && m.getUsername().equals("olivia")
+                && m.getRole() == RoomRole.ADMIN));
     }
 
     @Test
@@ -133,23 +140,46 @@ class RoomServiceTest {
         Room lobby = room(1, "lobby", null, RoomVisibility.PUBLIC);
         when(rooms.findByVisibilityOrderByNameAsc(RoomVisibility.PUBLIC)).thenReturn(List.of(lobby));
 
-        assertThat(service.listVisible(null)).extracting(RoomResponse::name).containsExactly("lobby");
+        List<RoomResponse> list = service.listVisible(null);
+
+        assertThat(list).extracting(RoomResponse::name).containsExactly("lobby");
+        assertThat(list.get(0).member()).isFalse();
+        assertThat(list.get(0).admin()).isFalse();
     }
 
-    // ---- listing, joining and leaving ----
+    // ---- listing, roles, joining and leaving ----
 
     @Test
-    void listingFlagsTheChannelsTheUserHasJoined() {
+    void listingShowsEachChannelWithTheUsersMembershipRoleAndModerationRights() {
         Room lobby = room(1, "lobby", null, RoomVisibility.PUBLIC);
+        Room mine = room(2, "mine", "Peter", RoomVisibility.PUBLIC);
         Room secret = room(7, "secret", "olivia", RoomVisibility.PRIVATE);
-        when(members.findRoomIdsByUsername("peter")).thenReturn(List.of(7L));
-        when(rooms.findVisibleTo("peter", RoomVisibility.PUBLIC)).thenReturn(List.of(lobby, secret));
+        Room theirs = room(8, "theirs", "olivia", RoomVisibility.PUBLIC);
+        when(members.findByUsername("peter")).thenReturn(List.of(
+                RoomMember.admin(2L, "peter"), new RoomMember(7L, "peter")));
+        when(rooms.findVisibleTo("peter", RoomVisibility.PUBLIC)).thenReturn(List.of(lobby, mine, secret, theirs));
 
         List<RoomResponse> list = service.listVisible("Peter");
 
-        assertThat(list).extracting(RoomResponse::name, RoomResponse::member)
-                .containsExactly(org.assertj.core.groups.Tuple.tuple("lobby", false),
-                        org.assertj.core.groups.Tuple.tuple("secret", true));
+        assertThat(list).extracting(RoomResponse::name, RoomResponse::member, RoomResponse::role, RoomResponse::admin)
+                .containsExactly(
+                        Tuple.tuple("lobby", false, null, false),
+                        Tuple.tuple("mine", true, "OWNER", true),
+                        Tuple.tuple("secret", true, "MEMBER", false),
+                        Tuple.tuple("theirs", false, null, false));
+    }
+
+    @Test
+    void siteAdminsModeratePublicChannelsButNotPrivateOnes() {
+        Room lobby = room(1, "lobby", null, RoomVisibility.PUBLIC);
+        Room secret = room(7, "secret", "olivia", RoomVisibility.PRIVATE);
+        when(members.findByUsername("siteboss")).thenReturn(List.of());
+        when(rooms.findVisibleTo("siteboss", RoomVisibility.PUBLIC)).thenReturn(List.of(lobby, secret));
+
+        List<RoomResponse> list = service.listVisible("SiteBoss");
+
+        assertThat(list).extracting(RoomResponse::name, RoomResponse::admin)
+                .containsExactly(Tuple.tuple("lobby", true), Tuple.tuple("secret", false));
     }
 
     @Test
@@ -182,11 +212,21 @@ class RoomServiceTest {
     }
 
     @Test
-    void aPrivateChannelCannotBeLeftYet() {
+    void aMemberCanLeaveAPrivateChannel() {
         when(rooms.findById(7L)).thenReturn(Optional.of(room(7, "secret", "olivia", RoomVisibility.PRIVATE)));
+        when(members.existsByRoomIdAndUsername(7L, "peter")).thenReturn(true);
+
+        assertThat(service.leave(7L, "peter").member()).isFalse();
+
+        verify(members).deleteByRoomIdAndUsername(7L, "peter");
+    }
+
+    @Test
+    void theOwnerCannotLeaveTheirOwnChannel() {
+        when(rooms.findById(7L)).thenReturn(Optional.of(room(7, "secret", "Olivia", RoomVisibility.PRIVATE)));
         when(members.existsByRoomIdAndUsername(7L, "olivia")).thenReturn(true);
 
-        assertThatThrownBy(() -> service.leave(7L, "olivia")).satisfies(e -> assertCode(e, "CANNOT_LEAVE_PRIVATE"));
+        assertThatThrownBy(() -> service.leave(7L, "olivia")).satisfies(e -> assertCode(e, "OWNER_CANNOT_LEAVE"));
         verify(members, never()).deleteByRoomIdAndUsername(any(), any());
     }
 
@@ -226,24 +266,38 @@ class RoomServiceTest {
     }
 
     @Test
+    void aPromotedAdminCanInviteToo() {
+        when(rooms.findById(7L)).thenReturn(Optional.of(room(7, "secret", "olivia", RoomVisibility.PRIVATE)));
+        when(members.existsByRoomIdAndUsername(7L, "peter")).thenReturn(true);
+        when(members.findByRoomIdAndUsername(7L, "peter")).thenReturn(Optional.of(RoomMember.admin(7L, "peter")));
+        when(accounts.existsByUsernameLower("quinn")).thenReturn(true);
+        when(members.existsByRoomIdAndUsername(7L, "quinn")).thenReturn(false);
+
+        service.addMember(7L, "peter", "quinn");
+
+        verify(members).save(argThat((RoomMember m) -> m.getUsername().equals("quinn")));
+    }
+
+    @Test
+    void aPlainMemberCannotInvite() {
+        when(rooms.findById(7L)).thenReturn(Optional.of(room(7, "secret", "olivia", RoomVisibility.PRIVATE)));
+        when(members.existsByRoomIdAndUsername(7L, "peter")).thenReturn(true);
+        when(members.findByRoomIdAndUsername(7L, "peter")).thenReturn(Optional.of(new RoomMember(7L, "peter")));
+
+        assertThatThrownBy(() -> service.addMember(7L, "peter", "quinn")).satisfies(e -> {
+            assertCode(e, "NOT_ADMIN");
+            assertThat(((ChatException) e).getStatus().value()).isEqualTo(403);
+        });
+        verify(members, never()).save(any());
+    }
+
+    @Test
     void onlyRegisteredUsersCanBeInvited() {
         when(rooms.findById(7L)).thenReturn(Optional.of(room(7, "secret", "olivia", RoomVisibility.PRIVATE)));
         when(members.existsByRoomIdAndUsername(7L, "olivia")).thenReturn(true);
         when(accounts.existsByUsernameLower("ghost")).thenReturn(false);
 
         assertThatThrownBy(() -> service.addMember(7L, "olivia", "Ghost")).satisfies(e -> assertCode(e, "USER_NOT_FOUND"));
-        verify(members, never()).save(any());
-    }
-
-    @Test
-    void aMemberWhoIsNotTheOwnerCannotInvite() {
-        when(rooms.findById(7L)).thenReturn(Optional.of(room(7, "secret", "olivia", RoomVisibility.PRIVATE)));
-        when(members.existsByRoomIdAndUsername(7L, "peter")).thenReturn(true);
-
-        assertThatThrownBy(() -> service.addMember(7L, "peter", "quinn")).satisfies(e -> {
-            assertCode(e, "NOT_OWNER");
-            assertThat(((ChatException) e).getStatus().value()).isEqualTo(403);
-        });
         verify(members, never()).save(any());
     }
 

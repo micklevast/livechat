@@ -2,12 +2,14 @@ package com.vishal.livechat.domain;
 
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 
-/** "This user may enter this private room." Usernames are stored lower-case. */
+/** "This user has joined this channel (or was invited to it)", and their role there. Usernames are lower-case. */
 @Entity
 @Table(name = "room_member")
 public class RoomMember {
@@ -22,12 +24,22 @@ public class RoomMember {
     @Column(nullable = false, length = 20)
     private String username;
 
+    @Enumerated(EnumType.STRING)
+    @Column(name = "member_role", nullable = false, length = 10)
+    private RoomRole role = RoomRole.MEMBER;
+
     protected RoomMember() {
     }
 
     public RoomMember(Long roomId, String username) {
         this.roomId = roomId;
         this.username = username;
+    }
+
+    public static RoomMember admin(Long roomId, String username) {
+        RoomMember member = new RoomMember(roomId, username);
+        member.role = RoomRole.ADMIN;
+        return member;
     }
 
     public Long getId() {
@@ -40,5 +52,13 @@ public class RoomMember {
 
     public String getUsername() {
         return username;
+    }
+
+    public RoomRole getRole() {
+        return role;
+    }
+
+    public void setRole(RoomRole role) {
+        this.role = role;
     }
 }

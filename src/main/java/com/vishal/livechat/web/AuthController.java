@@ -5,21 +5,24 @@ import com.vishal.livechat.dto.Dtos.LoginRequest;
 import com.vishal.livechat.dto.Dtos.LoginResponse;
 import com.vishal.livechat.dto.Dtos.RegisterRequest;
 import com.vishal.livechat.service.AccountService;
+import com.vishal.livechat.service.AuthThrottle;
 import com.vishal.livechat.service.ChatException;
-import com.vishal.livechat.service.PresenceService;
 import com.vishal.livechat.service.RoomService;
 import com.vishal.livechat.service.TokenService;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * Account endpoints. Both return a JWT whose subject is the username exactly as registered,
- * so "ALICE" typing at login still becomes "Alice" everywhere in the app.
+ * Account endpoints. They return a JWT whose subject is the username exactly as registered, so
+ * "ALICE" typing at login still becomes "Alice" everywhere in the app. Registration and login are
+ * limited per network address (see AuthThrottle) on top of the per-account failed-password lockout.
  */
 @RestController
 @RequestMapping("/api")
@@ -27,34 +30,52 @@ public class AuthController {
 
     private final AccountService accounts;
     private final TokenService tokens;
-    private final PresenceService presence;
     private final RoomService rooms;
+    private final AuthThrottle throttle;
+    private final ClientIpResolver clientIp;
 
-    public AuthController(AccountService accounts, TokenService tokens, PresenceService presence, RoomService rooms) {
+    public AuthController(AccountService accounts, TokenService tokens, RoomService rooms,
+                          AuthThrottle throttle, ClientIpResolver clientIp) {
         this.accounts = accounts;
         this.tokens = tokens;
-        this.presence = presence;
         this.rooms = rooms;
+        this.throttle = throttle;
+        this.clientIp = clientIp;
     }
 
     /** Creates the account and logs the person in. */
     @PostMapping("/register")
     @ResponseStatus(HttpStatus.CREATED)
-    public LoginResponse register(@Valid @RequestBody RegisterRequest request) {
+    public LoginResponse register(@Valid @RequestBody RegisterRequest request, HttpServletRequest http) {
+        throttle.checkRegister(clientIp.resolve(http));
         UserAccount account = accounts.register(request.username(), request.password());
         rooms.ensureStarterMembership(account.getUsername());   // first-time users start in the default channel
         return new LoginResponse(tokens.issue(account.getUsername()), account.getUsername());
     }
 
     @PostMapping("/login")
-    public LoginResponse login(@Valid @RequestBody LoginRequest request) {
-        UserAccount account = accounts.authenticate(request.username(), request.password());
-        // Only after the password is proven do we say whether the name is in use, so strangers learn nothing.
-        if (presence.isOnline(account.getUsername())) {
-            throw ChatException.conflict("USERNAME_TAKEN",
-                    "This account is already connected in another tab or device.");
-        }
+    public LoginResponse login(@Valid @RequestBody LoginRequest request, HttpServletRequest http) {
+        String ip = clientIp.resolve(http);
+        throttle.checkLogin(ip);
+        UserAccount account = accounts.authenticate(request.username(), request.password(), ip);
         rooms.ensureStarterMembership(account.getUsername());
         return new LoginResponse(tokens.issue(account.getUsername()), account.getUsername());
+    }
+
+    /**
+     * Swaps a still-valid token for a fresh one. The page calls this when it reloads (to restore the
+     * session) and every half hour. It stops working once the original login is older than the
+     * maximum session age, which forces a real login again.
+     */
+    @PostMapping("/session/refresh")
+    public LoginResponse refresh(@RequestHeader(value = "Authorization", required = false) String authorization) {
+        String token = TokenService.bearer(authorization);
+        String username = tokens.verify(token).orElseThrow(() -> ChatException.unauthorized("Please log in again"));
+        if (!accounts.exists(username)) {
+            throw ChatException.unauthorized("Please log in again");
+        }
+        String fresh = tokens.refresh(token)
+                .orElseThrow(() -> ChatException.unauthorized("Your session is too old. Please log in again."));
+        return new LoginResponse(fresh, username);
     }
 }

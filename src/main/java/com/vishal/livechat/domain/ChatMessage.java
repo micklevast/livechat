@@ -29,6 +29,16 @@ public class ChatMessage {
     @Column(name = "sent_at", nullable = false)
     private Instant sentAt;
 
+    @Column(name = "edited_at")
+    private Instant editedAt;
+
+    @Column(name = "deleted_at")
+    private Instant deletedAt;
+
+    /** Who removed the message: the author, or an admin. Null while the message exists. */
+    @Column(name = "deleted_by", length = 20)
+    private String deletedBy;
+
     protected ChatMessage() {
     }
 
@@ -57,5 +67,33 @@ public class ChatMessage {
 
     public Instant getSentAt() {
         return sentAt;
+    }
+
+    public Instant getEditedAt() {
+        return editedAt;
+    }
+
+    public Instant getDeletedAt() {
+        return deletedAt;
+    }
+
+    public String getDeletedBy() {
+        return deletedBy;
+    }
+
+    public boolean isDeleted() {
+        return deletedAt != null;
+    }
+
+    public void edit(String newText, Instant when) {
+        this.text = newText;
+        this.editedAt = when;
+    }
+
+    /** Soft delete: the text is erased from the database, the row stays. */
+    public void markDeleted(String by, Instant when) {
+        this.text = "";
+        this.deletedAt = when;
+        this.deletedBy = by;
     }
 }

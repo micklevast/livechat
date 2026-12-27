@@ -3,13 +3,17 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="LiveChat: real-time chat with channels, presence, typing indicators and read receipts.">
+  <meta name="theme-color" content="#0f1420">
+  <meta name="color-scheme" content="dark">
   <title>LiveChat</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <!-- Login screen -->
   <section id="login-view" class="card">
-    <h1>LiveChat</h1>
+    <h1 class="brand"><img src="favicon.svg" alt="" width="38" height="38"> LiveChat</h1>
     <p class="muted">Real-time channels with presence.</p>
     <div class="tabs" role="tablist">
       <button type="button" id="tab-login" class="tab active" role="tab">Log in</button>
@@ -28,7 +32,7 @@
 
   <!-- Chat screen -->
   <section id="chat-view" class="hidden">
-    <aside class="sidebar">
+    <aside id="sidebar" class="sidebar" aria-label="Channels and people">
       <header>
         <strong id="me"></strong>
         <span id="status" class="badge">offline</span>
@@ -53,14 +57,28 @@
       <p class="muted small">Click a name to send a private message.</p>
     </aside>
 
+    <!-- dims the chat behind the sidebar drawer on phones; tapping it closes the drawer -->
+    <div id="backdrop" class="backdrop"></div>
+
     <main class="main">
       <header>
-        <h2 id="room-title">Pick a room</h2>
-        <form id="invite-form" class="hidden">
-          <input id="invite-name" type="text" placeholder="invite username" maxlength="20" autocomplete="off">
-          <button type="submit">Invite</button>
-        </form>
-        <button type="button" id="leave-btn" class="ghost hidden">Leave channel</button>
+        <div class="title-row">
+          <button type="button" id="menu-btn" class="icon-btn" aria-label="Show or hide the channel list"
+                  aria-controls="sidebar" aria-expanded="true">
+            <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
+              <path d="M3 5h14M3 10h14M3 15h14" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/>
+            </svg>
+          </button>
+          <h2 id="room-title">Pick a channel</h2>
+        </div>
+        <div class="header-actions">
+          <button type="button" id="members-btn" class="ghost hidden">Members</button>
+          <form id="invite-form" class="hidden">
+            <input id="invite-name" type="text" placeholder="invite username" maxlength="20" autocomplete="off">
+            <button type="submit">Invite</button>
+          </form>
+          <button type="button" id="leave-btn" class="ghost hidden">Leave channel</button>
+        </div>
       </header>
       <div id="room-info" class="muted small"></div>
       <div id="messages" aria-live="polite"></div>
@@ -74,8 +92,33 @@
     </main>
   </section>
 
-  <!-- STOMP client library from a CDN. Vendor it into /static if you want zero external requests. -->
-  <script src="https://cdn.jsdelivr.net/npm/@stomp/stompjs@7/bundles/stomp.umd.min.js"></script>
+  <!-- Members of the open channel. Admins can promote and demote here and delete the channel. -->
+  <dialog id="members-dialog" aria-labelledby="members-title">
+    <div class="dialog-head">
+      <h3 id="members-title">Members</h3>
+      <button type="button" id="members-close" class="icon-btn" aria-label="Close">&times;</button>
+    </div>
+    <ul id="members-list"></ul>
+    <p id="members-note" class="error" role="alert"></p>
+    <section id="danger-zone" class="danger hidden">
+      <h4>Delete channel</h4>
+      <p class="muted small">This permanently deletes the channel for everyone, with all its messages. Type the channel name to confirm.</p>
+      <form id="delete-form">
+        <input id="delete-confirm" type="text" placeholder="channel name" autocomplete="off" maxlength="30">
+        <button type="submit" class="danger-btn">Delete</button>
+      </form>
+      <p id="delete-error" class="error" role="alert"></p>
+    </section>
+    <p id="builtin-note" class="muted small hidden">This is a built-in channel. It cannot be deleted.</p>
+  </dialog>
+
+  <footer class="site-footer">
+    Made with <span class="heart" aria-label="love">&hearts;</span> by
+    <a href="https://github.com/micklevast" target="_blank" rel="noopener noreferrer">Vishal Chauhan</a>
+  </footer>
+
+  <!-- STOMP client library, bundled with the app (see vendor/README.md): no third-party host involved. -->
+  <script src="vendor/stomp.umd.min.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

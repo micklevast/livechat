@@ -2,7 +2,8 @@
 // Flow: POST /api/login -> JWT -> open WebSocket (STOMP) with the JWT in the CONNECT frame
 //       -> subscribe to room topics -> publish join/send/typing frames.
 // SECURITY: all user text is inserted with textContent (never innerHTML), so it cannot run as HTML.
-// The server enforces who may enter a private room; this UI only reflects those rules.
+// The server enforces every permission (who may enter a private room, edit, delete, moderate);
+// this page only decides which buttons to show.
 
 (() => {
   const $ = (id) => document.getElementById(id);
@@ -13,22 +14,35 @@
     passwordRule: $('password-rule'), logoutBtn: $('logout-btn'),
     me: $('me'), status: $('status'),
     rooms: $('rooms'), browse: $('browse'), roomForm: $('room-form'), roomName: $('room-name'), roomType: $('room-type'),
-    leaveBtn: $('leave-btn'),
+    leaveBtn: $('leave-btn'), membersBtn: $('members-btn'),
     online: $('online'), roomTitle: $('room-title'), roomInfo: $('room-info'),
     inviteForm: $('invite-form'), inviteName: $('invite-name'),
     messages: $('messages'), typing: $('typing'), chatError: $('chat-error'),
     messageForm: $('message-form'), messageInput: $('message-input'), sendBtn: $('send-btn'),
+    sidebar: $('sidebar'), backdrop: $('backdrop'), menuBtn: $('menu-btn'),
+    membersDialog: $('members-dialog'), membersTitle: $('members-title'), membersList: $('members-list'),
+    membersNote: $('members-note'), membersClose: $('members-close'),
+    dangerZone: $('danger-zone'), deleteForm: $('delete-form'), deleteConfirm: $('delete-confirm'),
+    deleteError: $('delete-error'), builtinNote: $('builtin-note'),
   };
+
+  const EDIT_WINDOW_MS = 15 * 60 * 1000;     // the server enforces this too; the page only hides the button
+  const SESSION_KEY = 'livechat.session';
 
   const state = {
     token: null, user: null, client: null,
-    room: null,            // { id, name, visibility, owner }
+    room: null,            // { id, name, visibility, owner, role, admin }
     roomSubs: [],          // active subscriptions for the current room
     onlineUsers: [],       // users online in the current room
     typing: new Map(),     // user -> timeout handle, for the current room
     lastTypingSent: 0,
+    ticks: new Map(),      // message id -> tick element, for MY messages in the current room
+    rows: new Map(),       // message id -> { row, body, edited, actions, ticks, msg } for the current room
+    lastIncomingId: 0,     // newest message from someone else that this browser has received
+    seenUpTo: 0,           // newest message id we already told the server we have seen
   };
   const same = (a, b) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
+  const roomLabel = (r) => (r.visibility === 'PRIVATE' ? '\u{1F512} ' : '# ') + r.name;
 
   // ---------- helpers ----------
   const setStatus = (text, cls) => { els.status.textContent = text; els.status.className = 'badge ' + (cls || ''); };
@@ -51,6 +65,56 @@
     return res.status === 204 ? null : res.json();
   }
 
+  // ---------- message ticks ----------
+  // One tick = sent (saved by the server). Grey double tick = delivered (someone else's browser
+  // received it). Green double tick = seen (someone else viewed it). Only YOUR messages get ticks.
+  function applyTicks(el, status, seenBy) {
+    const s = status || 'SENT';
+    el.textContent = s === 'SENT' ? '\u2713' : '\u2713\u2713';
+    el.className = 'ticks ' + s.toLowerCase();
+    el.title = s === 'SEEN' ? `Seen by ${(seenBy && seenBy.length ? seenBy : ['someone']).join(', ')}`
+      : s === 'DELIVERED' ? 'Delivered' : 'Sent';
+    el.setAttribute('aria-label', el.title);
+  }
+
+  function setTicks(messageId, status, seenBy) {
+    const el = state.ticks.get(messageId);
+    if (el) applyTicks(el, status, seenBy);
+  }
+
+  const viewing = () => document.visibilityState === 'visible' && document.hasFocus();
+
+  function sendReceipt(kind, body) {
+    if (state.room && state.client && state.client.connected) {
+      state.client.publish({
+        destination: `/app/chat.${kind}/${state.room.id}`,
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+    }
+  }
+
+  /** Tell the server we have viewed everything up to the newest message we received (once per message). */
+  function markSeen() {
+    if (state.lastIncomingId > state.seenUpTo && viewing()) {
+      state.seenUpTo = state.lastIncomingId;
+      sendReceipt('seen', { upToMessageId: state.lastIncomingId });
+    }
+  }
+  window.addEventListener('focus', markSeen);
+  document.addEventListener('visibilitychange', markSeen);
+
+  /** A message from someone else arrived live: confirm delivery, and seen too if we are looking at the page. */
+  function onIncoming(msg) {
+    state.lastIncomingId = Math.max(state.lastIncomingId, msg.id);
+    sendReceipt('delivered', { messageIds: [msg.id] });
+    markSeen();
+  }
+
+  // ---------- messages on screen ----------
+  function scrollToEnd() { els.messages.scrollTop = els.messages.scrollHeight; }
+
+  /** Simple lines that are not stored chat messages: join/leave notices and private messages. */
   function addMessage({ who, text, when, cls }) {
     const row = document.createElement('div');
     row.className = 'msg ' + (cls || '');
@@ -70,7 +134,150 @@
       row.appendChild(t);
     }
     els.messages.appendChild(row);
-    els.messages.scrollTop = els.messages.scrollHeight;
+    scrollToEnd();
+  }
+
+  /** A real chat message from the server (MessageResponse): editable, deletable, with ticks on your own. */
+  function addChatMessage(m) {
+    const own = same(m.sender, state.user);
+    const row = document.createElement('div');
+    row.className = 'msg' + (own ? ' me' : '');
+    row.dataset.id = m.id;
+
+    const who = document.createElement('span');
+    who.className = 'who';
+    who.textContent = m.sender;
+    const body = document.createElement('span');
+    body.className = 'body';
+    const when = document.createElement('span');
+    when.className = 'when';
+    when.textContent = time(m.sentAt);
+    const edited = document.createElement('span');
+    edited.className = 'edited hidden';
+    edited.textContent = '(edited)';
+    row.append(who, body, when, edited);
+
+    let ticks = null;
+    if (own) {
+      ticks = document.createElement('span');
+      applyTicks(ticks, m.status, m.seenBy);
+      state.ticks.set(m.id, ticks);
+      row.append(ticks);
+    }
+    const actions = document.createElement('span');
+    actions.className = 'actions';
+    row.append(actions);
+
+    const entry = { row, body, edited, actions, ticks, msg: m };
+    state.rows.set(m.id, entry);
+    renderMessage(entry);
+    els.messages.appendChild(row);
+    scrollToEnd();
+  }
+
+  function renderMessage(entry) {
+    const m = entry.msg;
+    entry.row.classList.toggle('deleted', !!m.deleted);
+    entry.body.textContent = m.deleted
+      ? (!m.deletedBy || same(m.deletedBy, m.sender) ? 'This message was deleted' : `Removed by ${m.deletedBy}`)
+      : m.text;
+    entry.edited.classList.toggle('hidden', !(m.edited && !m.deleted));
+    if (entry.ticks) entry.ticks.classList.toggle('hidden', !!m.deleted);
+    renderActions(entry);
+  }
+
+  /** Edit and delete buttons. Edit: your own message, within 15 minutes. Delete: your own, or any if you are an admin. */
+  function renderActions(entry) {
+    const m = entry.msg;
+    entry.actions.replaceChildren();
+    if (m.deleted) return;
+    const own = same(m.sender, state.user);
+    if (own && Date.now() - Date.parse(m.sentAt) < EDIT_WINDOW_MS) {
+      entry.actions.append(actionButton('\u270E', 'Edit this message', () => startEdit(entry)));
+    }
+    if (own || (state.room && state.room.admin)) {
+      entry.actions.append(actionButton('\u{1F5D1}', own ? 'Delete this message' : 'Delete this message (admin)',
+        () => removeMessage(entry)));
+    }
+  }
+
+  function actionButton(symbol, label, onClick) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'msg-action';
+    b.textContent = symbol;
+    b.title = label;
+    b.setAttribute('aria-label', label);
+    b.addEventListener('click', onClick);
+    return b;
+  }
+
+  /** Replaces the text with an input. Enter or Save sends the change; Esc or Cancel puts the old text back. */
+  function startEdit(entry) {
+    const box = document.createElement('span');
+    box.className = 'edit-box';
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.maxLength = 500;
+    input.value = entry.msg.text;
+    const save = document.createElement('button');
+    save.type = 'button';
+    save.textContent = 'Save';
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.className = 'ghost';
+    cancel.textContent = 'Cancel';
+    box.append(input, save, cancel);
+    entry.body.replaceChildren(box);
+    entry.actions.replaceChildren();
+    input.focus();
+    input.select();
+
+    const finish = () => renderMessage(entry);
+    const submit = async () => {
+      const text = input.value.trim();
+      if (!text || text === entry.msg.text) { finish(); return; }
+      save.disabled = true;
+      try {
+        updateMessage(await api(`/api/rooms/${state.room.id}/messages/${entry.msg.id}`,
+          { method: 'PATCH', body: JSON.stringify({ text }) }));
+        showNotice('');
+      } catch (err) {
+        showNotice(err.message, false);
+        finish();
+      }
+    };
+    save.addEventListener('click', submit);
+    cancel.addEventListener('click', finish);
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); submit(); }
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(); }
+    });
+  }
+
+  async function removeMessage(entry) {
+    const own = same(entry.msg.sender, state.user);
+    if (!window.confirm(own ? 'Delete this message for everyone?' : `Delete ${entry.msg.sender}'s message for everyone?`)) return;
+    try {
+      updateMessage(await api(`/api/rooms/${state.room.id}/messages/${entry.msg.id}`, { method: 'DELETE' }));
+      showNotice('');
+    } catch (err) { showNotice(err.message, false); }
+  }
+
+  /** An edit or deletion of a message that is already on screen (from the server, to everyone in the channel). */
+  function updateMessage(m) {
+    const entry = state.rows.get(m.id);
+    if (!entry) return;
+    entry.msg = { ...entry.msg, text: m.text, edited: m.edited, deleted: m.deleted, deletedBy: m.deletedBy };
+    renderMessage(entry);
+  }
+
+  function clearMessages() {
+    els.messages.replaceChildren();
+    state.ticks.clear();
+    state.rows.clear();
+    state.lastIncomingId = 0;
+    state.seenUpTo = 0;
   }
 
   function lockInput(locked) {
@@ -78,8 +285,49 @@
     els.sendBtn.disabled = locked;
   }
 
-  // ---------- login / register / logout ----------
+  // ---------- sidebar: collapsible on desktop, slide-in drawer on phones ----------
+  // Phones (max 700px): the sidebar is a drawer over the chat. It starts open so you can pick a
+  // channel, then closes itself when you do, when you tap the dimmed area, or when you press Esc.
+  // Desktop: the sidebar is beside the chat and the ☰ button collapses it; the choice is remembered.
+  const NAV_KEY = 'livechat.sidebar';
+  const mobileMq = window.matchMedia('(max-width: 700px)');
+  let navOpen = true;
+
+  function applyNav() {
+    const mobile = mobileMq.matches;
+    els.chatView.classList.toggle('nav-open', mobile && navOpen);
+    els.chatView.classList.toggle('nav-collapsed', !mobile && !navOpen);
+    els.sidebar.inert = !navOpen;                       // hidden sidebar: not focusable, not read aloud
+    els.menuBtn.setAttribute('aria-expanded', String(navOpen));
+  }
+
+  function setNav(open, remember) {
+    navOpen = open;
+    if (remember && !mobileMq.matches) {
+      try { localStorage.setItem(NAV_KEY, open ? 'open' : 'closed'); } catch (_) { /* private mode */ }
+    }
+    applyNav();
+  }
+
+  function initNav() {
+    let saved = null;
+    try { saved = localStorage.getItem(NAV_KEY); } catch (_) { /* private mode */ }
+    navOpen = mobileMq.matches ? true : saved !== 'closed';
+    applyNav();
+  }
+
+  els.menuBtn.addEventListener('click', () => setNav(!navOpen, true));
+  els.backdrop.addEventListener('click', () => setNav(false, false));
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && mobileMq.matches && navOpen && !els.membersDialog.open) setNav(false, false);
+  });
+  mobileMq.addEventListener('change', initNav);          // rotating the phone or resizing the window
+
+  // ---------- login / register / logout / session ----------
+  // The login token is kept in sessionStorage so a page refresh does not log you out. It is per tab
+  // (gone when the tab closes), lasts 2 hours, and the page swaps it for a fresh one every 25 minutes.
   let registerMode = false;
+  let refreshTimer = null;
 
   function setMode(register) {
     registerMode = register;
@@ -93,19 +341,74 @@
   els.tabLogin.addEventListener('click', () => setMode(false));
   els.tabRegister.addEventListener('click', () => setMode(true));
 
+  function saveSession() {
+    try { sessionStorage.setItem(SESSION_KEY, JSON.stringify({ token: state.token, user: state.user })); } catch (_) { /* private mode */ }
+  }
+
+  function clearSession() {
+    try { sessionStorage.removeItem(SESSION_KEY); } catch (_) { /* private mode */ }
+  }
+
+  function startSession(token, username) {
+    state.token = token;
+    state.user = username;
+    saveSession();
+    els.me.textContent = username;
+    els.loginView.classList.add('hidden');
+    els.chatView.classList.remove('hidden');
+    initNav();
+    connect();
+    loadRooms();
+    clearInterval(refreshTimer);
+    refreshTimer = setInterval(refreshToken, 25 * 60 * 1000);
+  }
+
+  async function refreshToken() {
+    if (!state.token) return;
+    try {
+      const res = await fetch('/api/session/refresh', { method: 'POST', headers: { Authorization: 'Bearer ' + state.token } });
+      if (res.status === 401) { logout('Your session has expired. Please log in again.'); return; }
+      if (res.ok) {
+        const data = await res.json();
+        state.token = data.token;
+        saveSession();
+      }
+    } catch (_) { /* offline for a moment: try again next time */ }
+  }
+
+  /** On page load: if this tab had a session, swap its token for a fresh one and go straight back into the chat. */
+  async function restoreSession() {
+    let saved = null;
+    try { saved = JSON.parse(sessionStorage.getItem(SESSION_KEY) || 'null'); } catch (_) { /* ignore */ }
+    if (!saved || !saved.token) return;
+    els.loginView.classList.add('hidden');            // avoid flashing the login form while we check
+    try {
+      const res = await fetch('/api/session/refresh', { method: 'POST', headers: { Authorization: 'Bearer ' + saved.token } });
+      if (res.ok) {
+        const data = await res.json();
+        startSession(data.token, data.username);
+        return;
+      }
+      clearSession();
+    } catch (_) { /* server unreachable: fall through to the login form */ }
+    els.loginView.classList.remove('hidden');
+  }
+
   /** Back to the login screen: close the connection and forget everything about the session. */
   function logout(message) {
+    clearInterval(refreshTimer);
+    clearSession();
     if (state.client) { state.client.deactivate(); state.client = null; }
     state.token = null; state.user = null; state.room = null; state.roomSubs = [];
     state.onlineUsers = [];
+    clearMessages();
     clearAllTyping();
-    els.messages.replaceChildren();
     els.rooms.replaceChildren();
     els.online.replaceChildren();
     els.roomTitle.textContent = 'Pick a channel';
     els.roomInfo.textContent = '';
-    els.inviteForm.classList.add('hidden');
-    els.leaveBtn.classList.add('hidden');
+    updateHeaderControls();
+    if (els.membersDialog.open) els.membersDialog.close();
     lockInput(true);
     showNotice('');
     setStatus('offline', '');
@@ -126,13 +429,7 @@
         body: JSON.stringify({ username: els.username.value.trim(), password: els.password.value }),
       });
       els.password.value = '';   // do not keep the password in the page
-      state.token = token;
-      state.user = username;
-      els.me.textContent = username;
-      els.loginView.classList.add('hidden');
-      els.chatView.classList.remove('hidden');
-      connect();
-      loadRooms();
+      startSession(token, username);
     } catch (err) {
       showError(els.loginError, err.message);
     } finally {
@@ -146,7 +443,8 @@
     setStatus('connecting', 'connecting');
     const client = new StompJs.Client({
       brokerURL: `${scheme}://${location.host}/ws`,
-      connectHeaders: { Authorization: 'Bearer ' + state.token },
+      // Read the token again on every (re)connect, because it is replaced every 25 minutes.
+      beforeConnect: (c) => { c.connectHeaders = { Authorization: 'Bearer ' + state.token }; },
       reconnectDelay: 3000,            // auto-reconnect
       heartbeatIncoming: 10000,
       heartbeatOutgoing: 10000,
@@ -164,15 +462,16 @@
           text: p.text, when: p.sentAt, cls: 'private',
         });
       });
-      // Room list updates: a new public room, or an invitation to a private one.
-      client.subscribe('/topic/rooms', () => loadRooms());
-      client.subscribe('/user/queue/rooms', (m) => {
-        const room = JSON.parse(m.body);
-        loadRooms();
-        if (room.visibility === 'PRIVATE' && !same(room.owner, state.user)) {
-          showNotice(`You were invited to the private room "${room.name}"`, true);
+      // Ticks for my own messages: the server tells me when someone received or viewed them.
+      client.subscribe('/user/queue/receipts', (m) => {
+        const ev = JSON.parse(m.body);
+        if (state.room && ev.roomId === state.room.id) {
+          ev.updates.forEach((u) => setTicks(u.messageId, u.status, u.seenBy));
         }
       });
+      // Room list updates: a new public room, a deleted channel, or an invitation to a private one.
+      client.subscribe('/topic/rooms', (m) => onRoomEvent(JSON.parse(m.body)));
+      client.subscribe('/user/queue/rooms', (m) => onRoomEvent(JSON.parse(m.body)));
       // After a reconnect the server forgot our rooms, so re-join the current one.
       if (state.room) enterRoom(state.room, { keepMessages: true });
     };
@@ -180,21 +479,33 @@
     client.onStompError = (frame) => {
       const msg = frame.headers.message || 'Connection rejected';
       showNotice(msg, false);
-      if (/UNAUTHORIZED|USERNAME_TAKEN/.test(msg)) {
+      if (/UNAUTHORIZED|TOO_MANY_SESSIONS/.test(msg)) {
         logout(msg.replace(/^[A-Z_]+:\s*/, ''));   // do not keep retrying a rejected login
       } else {
         // e.g. the server refused a room subscription. The server closes the connection after an
         // ERROR frame, so forget the room; otherwise the auto-reconnect would try it again forever.
-        state.room = null;
-        lockInput(true);
-        els.roomTitle.textContent = 'Pick a channel';
-        els.inviteForm.classList.add('hidden');
-        els.leaveBtn.classList.add('hidden');
+        clearRoomUi();
         loadRooms();
       }
     };
     client.activate();
     state.client = client;
+  }
+
+  /** Messages on /topic/rooms and /user/queue/rooms: a channel was created, you were invited, or one was deleted. */
+  function onRoomEvent(ev) {
+    if (ev.type === 'DELETED') {
+      if (state.room && state.room.id === ev.roomId) {
+        clearRoomUi();
+        showNotice(`"${ev.name}" was deleted by ${ev.by}`, false);
+      }
+      loadRooms();
+      return;
+    }
+    loadRooms();
+    if (ev.visibility === 'PRIVATE' && ev.member && !same(ev.owner, state.user) && ev.role !== 'OWNER') {
+      showNotice(`You were invited to the private room "${ev.name}"`, true);
+    }
   }
 
   // ---------- rooms ----------
@@ -218,7 +529,7 @@
       const li = document.createElement('li');
       if (state.room && state.room.id === room.id) li.classList.add('active');
       const name = document.createElement('span');
-      name.textContent = (room.visibility === 'PRIVATE' ? '\u{1F512} ' : '# ') + room.name;
+      name.textContent = roomLabel(room);
       const count = document.createElement('span');
       count.className = 'count';
       count.textContent = room.online;
@@ -228,6 +539,11 @@
       els.rooms.appendChild(li);
     });
     renderBrowse(allRooms);
+    // Keep the open channel's permissions current (you may have just been promoted or demoted).
+    if (state.room) {
+      const current = allRooms.find((r) => r.id === state.room.id);
+      if (current) applyRoomFlags(current);
+    }
   }
 
   function renderBrowse(allRooms) {
@@ -247,6 +563,34 @@
     els.browse.disabled = available.length === 0;
   }
 
+  /** Buttons in the channel header depend on the channel and on what you may do in it. */
+  function updateHeaderControls() {
+    const r = state.room;
+    els.membersBtn.classList.toggle('hidden', !r);
+    els.inviteForm.classList.toggle('hidden', !(r && r.visibility === 'PRIVATE' && r.admin));
+    els.leaveBtn.classList.toggle('hidden', !(r && r.role && r.role !== 'OWNER'));   // owners delete instead
+  }
+
+  function applyRoomFlags(room) {
+    const wasAdmin = state.room.admin;
+    Object.assign(state.room, { name: room.name, visibility: room.visibility, owner: room.owner, role: room.role, admin: room.admin });
+    updateHeaderControls();
+    if (wasAdmin !== room.admin) state.rows.forEach(renderActions);   // delete buttons on other people's messages
+  }
+
+  /** Leaves the open channel on screen without any server call (after leaving, being removed, or it being deleted). */
+  function clearRoomUi() {
+    leaveCurrentRoom(null);            // tells the room we left and drops its subscriptions
+    state.room = null;
+    lockInput(true);
+    clearMessages();
+    els.roomTitle.textContent = 'Pick a channel';
+    els.roomInfo.textContent = '';
+    renderOnline([]);
+    updateHeaderControls();
+    if (els.membersDialog.open) els.membersDialog.close();
+  }
+
   // Picking a channel from the dropdown joins it, adds it to the sidebar and opens it.
   els.browse.addEventListener('change', async () => {
     const id = els.browse.value;
@@ -261,19 +605,14 @@
 
   els.leaveBtn.addEventListener('click', async () => {
     const room = state.room;
-    if (!room || room.visibility !== 'PUBLIC') return;
+    if (!room || !room.role || room.role === 'OWNER') return;
+    if (room.visibility === 'PRIVATE'
+        && !window.confirm(`Leave "${room.name}"? You will need a new invitation to come back.`)) return;
     try {
       await api(`/api/rooms/${room.id}/membership`, { method: 'DELETE' });
-      leaveCurrentRoom(null);            // tells the room we left and drops its subscriptions
-      state.room = null;
-      lockInput(true);
-      els.messages.replaceChildren();
-      els.roomTitle.textContent = 'Pick a channel';
-      els.roomInfo.textContent = '';
-      els.inviteForm.classList.add('hidden');
-      els.leaveBtn.classList.add('hidden');
-      renderOnline([]);
-      showNotice(`You left "${room.name}". You can rejoin it from the Browse list.`, true);
+      clearRoomUi();
+      showNotice(room.visibility === 'PRIVATE'
+        ? `You left "${room.name}".` : `You left "${room.name}". You can rejoin it from the Browse list.`, true);
       loadRooms();
     } catch (err) { showNotice(err.message, false); }
   });
@@ -314,7 +653,7 @@
     try {
       const members = await api(`/api/rooms/${room.id}/members`);
       if (state.room && state.room.id === room.id) {
-        els.roomInfo.textContent = `Private room. Members: ${members.join(', ')}`;
+        els.roomInfo.textContent = `Private channel \u00B7 ${members.length} member${members.length === 1 ? '' : 's'}`;
       }
     } catch (_) { /* not critical */ }
   }
@@ -345,20 +684,23 @@
     }
 
     leaveCurrentRoom(room.id);
-    state.room = { id: room.id, name: room.name, visibility: room.visibility, owner: room.owner };
-    els.roomTitle.textContent = (room.visibility === 'PRIVATE' ? '\u{1F512} ' : '# ') + room.name;
-    els.inviteForm.classList.toggle('hidden', !(room.visibility === 'PRIVATE' && same(room.owner, state.user)));
-    els.leaveBtn.classList.toggle('hidden', room.visibility !== 'PUBLIC');   // private channels cannot be left yet
+    state.room = { id: room.id, name: room.name, visibility: room.visibility, owner: room.owner,
+      role: room.role, admin: !!room.admin };
+    els.roomTitle.textContent = roomLabel(room);
+    updateHeaderControls();
     lockInput(false);
-    els.messageInput.focus();
+    if (!mobileMq.matches) els.messageInput.focus();   // on a phone, focusing would pop up the keyboard
+    if (!keepMessages && mobileMq.matches) setNav(false, false);   // picked a channel: close the drawer
     showNotice('');
     refreshRoomInfo();
     renderOnline([]);
 
     if (!keepMessages) {
-      els.messages.replaceChildren();
-      history.forEach((m) => addMessage({ who: m.sender, text: m.text, when: m.sentAt,
-        cls: same(m.sender, state.user) ? 'me' : '' }));
+      clearMessages();
+      history.forEach((m) => {
+        if (!same(m.sender, state.user)) state.lastIncomingId = Math.max(state.lastIncomingId, m.id);   // reading history = seeing it
+        addChatMessage(m);
+      });
     }
 
     // Subscribe BEFORE joining so we do not miss our own join/presence event.
@@ -366,14 +708,18 @@
     state.roomSubs.push(
       c.subscribe(`/topic/room.${room.id}.messages`, (m) => {
         const msg = JSON.parse(m.body);
-        addMessage({ who: msg.sender, text: msg.text, when: msg.sentAt,
-          cls: same(msg.sender, state.user) ? 'me' : '' });
-        stopTyping(msg.sender);      // a sent message ends that person's "typing"
+        if (state.rows.has(msg.id)) { updateMessage(msg); return; }   // an edit or deletion of a message already shown
+        if (msg.edited || msg.deleted) return;                        // ...of one we never loaded (older history)
+        addChatMessage(msg);
+        if (!same(msg.sender, state.user)) onIncoming(msg);   // confirm delivery (and "seen" if the page is in view)
+        stopTyping(msg.sender);                               // a sent message ends that person's "typing"
       }),
       c.subscribe(`/topic/room.${room.id}.presence`, (m) => {
         const ev = JSON.parse(m.body);
         renderOnline(ev.onlineUsers);
         if (ev.type === 'LEFT') stopTyping(ev.user);
+        // The server has now processed MY join, so it will accept my "seen" for what I just loaded.
+        if (ev.type === 'JOINED' && same(ev.user, state.user)) { state.seenUpTo = 0; markSeen(); }
         if (!same(ev.user, state.user)) {
           addMessage({ text: `${ev.user} ${ev.type === 'JOINED' ? 'joined' : 'left'}`, cls: 'system' });
         }
@@ -383,6 +729,7 @@
         const ev = JSON.parse(m.body);
         if (!same(ev.user, state.user)) showTyping(ev.user);
       }),
+      c.subscribe(`/topic/room.${room.id}.roles`, (m) => onRoleEvent(JSON.parse(m.body))),
     );
     c.publish({ destination: `/app/room.join/${room.id}` });
     loadRooms();
@@ -409,12 +756,92 @@
         li.title = 'Send a private message';
         li.addEventListener('click', () => {
           els.messageInput.value = `/w ${u} `;
+          if (mobileMq.matches) setNav(false, false);   // drawer closes so you can type the message
           els.messageInput.focus();
         });
       }
       els.online.appendChild(li);
     });
   }
+
+  // ---------- members, admins and deleting a channel ----------
+  async function onRoleEvent(ev) {
+    await loadRooms();                       // refreshes my own permissions in this channel
+    if (same(ev.username, state.user)) {
+      showNotice(ev.role === 'MEMBER' ? 'You are no longer an admin of this channel'
+        : 'You are now an admin of this channel', ev.role !== 'MEMBER');
+    }
+    if (els.membersDialog.open) renderMembers();
+  }
+
+  els.membersBtn.addEventListener('click', async () => {
+    if (!state.room) return;
+    els.membersTitle.textContent = `Members of ${roomLabel(state.room)}`;
+    showError(els.membersNote, '');
+    showError(els.deleteError, '');
+    els.deleteConfirm.value = '';
+    // Built-in channels have no owner and can never be deleted.
+    els.dangerZone.classList.toggle('hidden', !(state.room.admin && state.room.owner));
+    els.builtinNote.classList.toggle('hidden', !!state.room.owner);
+    els.membersDialog.showModal();
+    await renderMembers();
+  });
+  els.membersClose.addEventListener('click', () => els.membersDialog.close());
+  els.membersDialog.addEventListener('click', (e) => { if (e.target === els.membersDialog) els.membersDialog.close(); });
+
+  async function renderMembers() {
+    const room = state.room;
+    if (!room) return;
+    let members;
+    try {
+      members = await api(`/api/rooms/${room.id}/members`);
+    } catch (err) { showError(els.membersNote, err.message); return; }
+    els.membersList.replaceChildren();
+    members.forEach((m) => {
+      const li = document.createElement('li');
+      const name = document.createElement('span');
+      name.className = 'name';
+      name.textContent = m.username + (same(m.username, state.user) ? ' (you)' : '');
+      const badge = document.createElement('span');
+      badge.className = 'role-badge ' + m.role.toLowerCase();
+      badge.textContent = m.role === 'OWNER' ? 'Owner' : m.role === 'ADMIN' ? 'Admin' : 'Member';
+      li.append(name, badge);
+      if (room.admin && m.role !== 'OWNER' && !same(m.username, state.user)) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'ghost';
+        btn.textContent = m.role === 'ADMIN' ? 'Remove admin' : 'Make admin';
+        btn.addEventListener('click', () => changeRole(m.username, m.role !== 'ADMIN'));
+        li.append(btn);
+      }
+      els.membersList.appendChild(li);
+    });
+  }
+
+  async function changeRole(username, makeAdmin) {
+    showError(els.membersNote, '');
+    try {
+      if (makeAdmin) {
+        await api(`/api/rooms/${state.room.id}/admins`, { method: 'POST', body: JSON.stringify({ username }) });
+      } else {
+        await api(`/api/rooms/${state.room.id}/admins/${encodeURIComponent(username)}`, { method: 'DELETE' });
+      }
+      await renderMembers();
+    } catch (err) { showError(els.membersNote, err.message); }
+  }
+
+  els.deleteForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const room = state.room;
+    if (!room) return;
+    showError(els.deleteError, '');
+    try {
+      await api(`/api/rooms/${room.id}?confirmName=${encodeURIComponent(els.deleteConfirm.value.trim())}`, { method: 'DELETE' });
+      clearRoomUi();                       // also closes the dialog
+      showNotice(`Channel "${room.name}" was deleted`, true);
+      loadRooms();
+    } catch (err) { showError(els.deleteError, err.message); }
+  });
 
   // ---------- typing indicator ----------
   // Everyone in the room sees who is typing: "A is typing", "A and B are typing",
@@ -495,4 +922,6 @@
     els.messageInput.value = '';
     state.lastTypingSent = 0;
   });
+
+  restoreSession();
 })();

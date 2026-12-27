@@ -42,6 +42,44 @@ class TokenServiceTest {
     }
 
     @Test
+    void aValidTokenCanBeSwappedForAFreshOneForTheSameUser() {
+        String token = service.issue("alice");
+
+        String fresh = service.refresh(token).orElseThrow();
+
+        assertThat(service.verify(fresh)).contains("alice");
+    }
+
+    @Test
+    void refreshingIsRefusedOnceTheOriginalLoginIsTooOld() {
+        // a service that only allows sessions of at most -1 seconds: every login is already "too old"
+        TokenService strict = new TokenService(SECRET, Duration.ofHours(1), Duration.ofSeconds(-1));
+
+        assertThat(strict.refresh(strict.issue("alice"))).isEmpty();
+    }
+
+    @Test
+    void refreshingKeepsTheOriginalLoginTimeSoASessionCannotBeExtendedForever() {
+        TokenService limited = new TokenService(SECRET, Duration.ofHours(1), Duration.ofHours(1));
+        String first = limited.issue("alice");
+        String second = limited.refresh(first).orElseThrow();
+        String third = limited.refresh(second).orElseThrow();   // still within the hour since the first login
+
+        assertThat(limited.verify(third)).contains("alice");
+    }
+
+    @Test
+    void invalidTokensCannotBeRefreshed() {
+        TokenService other = new TokenService("another-secret-another-secret-123456", Duration.ofHours(1));
+        String expired = new TokenService(SECRET, Duration.ofSeconds(-5)).issue("alice");
+
+        assertThat(service.refresh("garbage")).isEmpty();
+        assertThat(service.refresh(null)).isEmpty();
+        assertThat(service.refresh(other.issue("alice"))).isEmpty();
+        assertThat(service.refresh(expired)).isEmpty();
+    }
+
+    @Test
     void garbageAndNullAreRejected() {
         assertThat(service.verify("not-a-jwt")).isEmpty();
         assertThat(service.verify("")).isEmpty();

@@ -27,9 +27,9 @@ import org.springframework.stereotype.Component;
 @Component
 public class AuthChannelInterceptor implements ChannelInterceptor {
 
-    private static final Pattern ROOM_TOPIC = Pattern.compile("^/topic/room\\.(\\d{1,18})\\.(messages|presence|typing)$");
+    private static final Pattern ROOM_TOPIC = Pattern.compile("^/topic/room\\.(\\d{1,18})\\.(messages|presence|typing|roles)$");
     private static final Set<String> OTHER_ALLOWED = Set.of(
-            "/topic/rooms", "/user/queue/errors", "/user/queue/private", "/user/queue/rooms");
+            "/topic/rooms", "/user/queue/errors", "/user/queue/private", "/user/queue/rooms", "/user/queue/receipts");
 
     private final TokenService tokens;
     private final PresenceService presence;
@@ -52,7 +52,7 @@ public class AuthChannelInterceptor implements ChannelInterceptor {
             String username = tokens.verify(token)
                     .orElseThrow(() -> new MessagingException("UNAUTHORIZED: missing or invalid token"));
             if (!presence.registerSession(accessor.getSessionId(), username)) {
-                throw new MessagingException("USERNAME_TAKEN: '" + username + "' is already connected");
+                throw new MessagingException("TOO_MANY_SESSIONS: this account already has the maximum number of open tabs or devices");
             }
             accessor.setUser(new StompPrincipal(username));
         } else if (StompCommand.SUBSCRIBE.equals(accessor.getCommand())) {

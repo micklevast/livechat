@@ -31,7 +31,8 @@ public class AccountService {
     private final AccountRepository accounts;
     private final PasswordEncoder encoder;
     private final Set<String> reserved;
-    private final RateLimiter failedLogins;
+    private final RateLimiter failedLogins;       // per name AND network, so a stranger cannot lock you out
+    private final RateLimiter failedLoginsPerName; // generous ceiling per name across all networks
     private final String dummyHash;
 
     public AccountService(AccountRepository accounts, PasswordEncoder encoder,
@@ -45,6 +46,8 @@ public class AccountService {
                 .filter(s -> !s.isEmpty())
                 .collect(Collectors.toUnmodifiableSet());
         this.failedLogins = new RateLimiter(maxFailedLogins, lockoutMinutes * 60_000L);
+        // Stops a guesser spread over many networks: 6x the per-network allowance within an hour.
+        this.failedLoginsPerName = new RateLimiter(maxFailedLogins * 6, 60 * 60_000L);
         this.dummyHash = encoder.encode("not-a-real-password-used-only-for-timing");
     }
 
@@ -70,9 +73,10 @@ public class AccountService {
 
     /** Returns the account if the credentials are right, otherwise throws the same error for every failure. */
     @Transactional(readOnly = true)
-    public UserAccount authenticate(String username, String password) {
+    public UserAccount authenticate(String username, String password, String clientIp) {
         String key = lower(username);
-        if (failedLogins.isBlocked(key)) {
+        String networkKey = key + "|" + clientIp;
+        if (failedLogins.isBlocked(networkKey) || failedLoginsPerName.isBlocked(key)) {
             throw ChatException.tooMany("Too many failed attempts. Try again later.");
         }
         UserAccount account = accounts.findByUsernameLower(key).orElse(null);
@@ -80,11 +84,17 @@ public class AccountService {
         String hash = account != null ? account.getPasswordHash() : dummyHash;
         boolean matches = !tooLong(password) && encoder.matches(password, hash);
         if (account == null || !matches) {
-            failedLogins.tryAcquire(key);   // counts one failure
+            failedLogins.tryAcquire(networkKey);   // counts one failure from this network
+            failedLoginsPerName.tryAcquire(key);   // and one against the name overall
             throw ChatException.invalidCredentials();
         }
-        failedLogins.clear(key);
+        failedLogins.clear(networkKey);
         return account;
+    }
+
+    /** Same as above for callers that have no network address (tests, tools). */
+    public UserAccount authenticate(String username, String password) {
+        return authenticate(username, password, "unknown");
     }
 
     @Transactional(readOnly = true)

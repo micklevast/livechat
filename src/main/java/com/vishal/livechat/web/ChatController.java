@@ -1,19 +1,24 @@
 package com.vishal.livechat.web;
 
+import com.vishal.livechat.dto.Dtos.DeliveredRequest;
 import com.vishal.livechat.dto.Dtos.ErrorResponse;
 import com.vishal.livechat.dto.Dtos.MessageResponse;
 import com.vishal.livechat.dto.Dtos.PresenceEvent;
 import com.vishal.livechat.dto.Dtos.PrivateMessageRequest;
 import com.vishal.livechat.dto.Dtos.PrivateMessageResponse;
+import com.vishal.livechat.dto.Dtos.ReceiptEvent;
+import com.vishal.livechat.dto.Dtos.SeenRequest;
 import com.vishal.livechat.dto.Dtos.SendMessageRequest;
 import com.vishal.livechat.dto.Dtos.TypingEvent;
 import com.vishal.livechat.service.ChatException;
 import com.vishal.livechat.service.MessageService;
 import com.vishal.livechat.service.PresenceService;
+import com.vishal.livechat.service.ReceiptService;
 import com.vishal.livechat.service.RoomService;
 import java.security.Principal;
 import java.time.Instant;
 import java.util.List;
+import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.messaging.handler.annotation.DestinationVariable;
@@ -34,13 +39,15 @@ public class ChatController {
     private static final Logger log = LoggerFactory.getLogger(ChatController.class);
 
     private final MessageService messages;
+    private final ReceiptService receipts;
     private final RoomService rooms;
     private final PresenceService presence;
     private final SimpMessagingTemplate messaging;   // used to push messages to destinations
 
-    public ChatController(MessageService messages, RoomService rooms, PresenceService presence,
-                          SimpMessagingTemplate messaging) {
+    public ChatController(MessageService messages, ReceiptService receipts, RoomService rooms,
+                          PresenceService presence, SimpMessagingTemplate messaging) {
         this.messages = messages;
+        this.receipts = receipts;
         this.rooms = rooms;
         this.presence = presence;
         this.messaging = messaging;
@@ -60,7 +67,10 @@ public class ChatController {
                       @Header("simpSessionId") String sessionId) {
         if (presence.isMember(roomId, sessionId)) {
             List<String> online = presence.leave(roomId, sessionId);
-            publishPresence("LEFT", roomId, principal.getName(), online);
+            // The same person may still be in the room from another tab: only announce when they are really gone.
+            if (online.stream().noneMatch(name -> name.equalsIgnoreCase(principal.getName()))) {
+                publishPresence("LEFT", roomId, principal.getName(), online);
+            }
         }
     }
 
@@ -80,6 +90,38 @@ public class ChatController {
             messaging.convertAndSend("/topic/room." + roomId + ".typing",
                     new TypingEvent(roomId, principal.getName()));
         }
+    }
+
+    /**
+     * "My browser received these messages." Ticks only: ignored (not an error) if the sender has not
+     * joined the room yet, because the browser may report before its join has been processed.
+     */
+    @MessageMapping("/chat.delivered/{roomId}")
+    public void delivered(@DestinationVariable Long roomId, DeliveredRequest request, Principal principal,
+                          @Header("simpSessionId") String sessionId) {
+        if (request == null || !presence.isMember(roomId, sessionId)) {
+            return;
+        }
+        notifySenders(roomId, receipts.markDelivered(roomId, principal.getName(), request.messageIds()));
+    }
+
+    /** "I have viewed everything up to this message." Marks all earlier unseen messages as seen too. */
+    @MessageMapping("/chat.seen/{roomId}")
+    public void seen(@DestinationVariable Long roomId, SeenRequest request, Principal principal,
+                     @Header("simpSessionId") String sessionId) {
+        if (request == null || !presence.isMember(roomId, sessionId)) {
+            return;
+        }
+        notifySenders(roomId, receipts.markSeen(roomId, principal.getName(), request.upToMessageId()));
+    }
+
+    /** Each author is told only about THEIR OWN messages; the rest of the room never sees receipts. */
+    private void notifySenders(Long roomId, List<ReceiptService.Notice> notices) {
+        notices.stream()
+                .collect(Collectors.groupingBy(ReceiptService.Notice::sender))
+                .forEach((sender, group) -> presence.onlineName(sender).ifPresent(name ->
+                        messaging.convertAndSendToUser(name, "/queue/receipts",
+                                new ReceiptEvent(roomId, group.stream().map(ReceiptService.Notice::update).toList()))));
     }
 
     /** Direct message: delivered only to the recipient (and echoed to the sender). */

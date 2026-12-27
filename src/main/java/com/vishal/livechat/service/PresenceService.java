@@ -9,43 +9,62 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 /**
  * Who is connected, and who is in which room. Held in memory (presence is rebuilt as clients
  * reconnect, so it needs no table). All methods are synchronized: simple and fine at this scale.
  * To scale to several server instances this state would move to Redis.
+ *
+ * One account may be connected from several tabs or devices at once (up to a limit). A person counts
+ * as "in a room" while at least one of their sessions is in it.
  */
 @Service
 public class PresenceService {
 
-    /** Result of a disconnect: the user and the rooms they were in. */
+    /** Result of a disconnect: the user and the rooms they have now completely left (no other tab still in them). */
     public record Departure(String username, List<Long> roomIds) {
     }
 
+    private final int maxSessionsPerUser;
     private final Map<String, String> usernameBySession = new HashMap<>();
-    private final Map<String, String> sessionByLowerName = new HashMap<>();
+    private final Map<String, Set<String>> sessionsByLowerName = new HashMap<>();
     private final Map<Long, Map<String, String>> roomMembers = new HashMap<>();   // roomId -> (sessionId -> username)
 
-    /** Registers a connection. Returns false if that username is already online. */
+    @Autowired
+    public PresenceService(@Value("${livechat.limits.max-sessions-per-user:5}") int maxSessionsPerUser) {
+        this.maxSessionsPerUser = maxSessionsPerUser;
+    }
+
+    public PresenceService() {
+        this(5);
+    }
+
+    /** Registers a connection. Returns false if this account already has the maximum number of open sessions. */
     public synchronized boolean registerSession(String sessionId, String username) {
-        String key = username.toLowerCase(Locale.ROOT);
-        if (sessionByLowerName.containsKey(key)) {
+        Set<String> sessions = sessionsByLowerName.computeIfAbsent(lower(username), k -> new HashSet<>());
+        if (sessions.size() >= maxSessionsPerUser) {
             return false;
         }
-        sessionByLowerName.put(key, sessionId);
+        sessions.add(sessionId);
         usernameBySession.put(sessionId, username);
         return true;
     }
 
     /** The username exactly as the person logged in (case-sensitive routing needs this), if online. */
     public synchronized Optional<String> onlineName(String username) {
-        String sessionId = sessionByLowerName.get(username.toLowerCase(Locale.ROOT));
-        return Optional.ofNullable(sessionId).map(usernameBySession::get);
+        Set<String> sessions = sessionsByLowerName.get(lower(username));
+        if (sessions == null || sessions.isEmpty()) {
+            return Optional.empty();
+        }
+        return Optional.ofNullable(usernameBySession.get(sessions.iterator().next()));
     }
 
     public synchronized boolean isOnline(String username) {
-        return sessionByLowerName.containsKey(username.toLowerCase(Locale.ROOT));
+        Set<String> sessions = sessionsByLowerName.get(lower(username));
+        return sessions != null && !sessions.isEmpty();
     }
 
     /** Adds the session to a room and returns the room's online users afterwards. */
@@ -87,18 +106,32 @@ public class PresenceService {
         return onlineUsers(roomId).size();
     }
 
+    /** Forgets everyone's presence in a room (used when the room is deleted). */
+    public synchronized void clearRoom(Long roomId) {
+        roomMembers.remove(roomId);
+    }
+
     /** Removes a session everywhere. Returns null if the session was never registered. */
     public synchronized Departure disconnect(String sessionId) {
         String username = usernameBySession.remove(sessionId);
         if (username == null) {
-            return null;   // e.g. a rejected duplicate login: must not touch the real user's entry
+            return null;   // e.g. a rejected connection: must not touch anybody else's entry
         }
-        sessionByLowerName.remove(username.toLowerCase(Locale.ROOT), sessionId);
+        Set<String> sessions = sessionsByLowerName.get(lower(username));
+        if (sessions != null) {
+            sessions.remove(sessionId);
+            if (sessions.isEmpty()) {
+                sessionsByLowerName.remove(lower(username));
+            }
+        }
         List<Long> left = new ArrayList<>();
         Set<Long> emptyRooms = new HashSet<>();
         for (Map.Entry<Long, Map<String, String>> entry : roomMembers.entrySet()) {
             if (entry.getValue().remove(sessionId) != null) {
-                left.add(entry.getKey());
+                boolean stillThere = entry.getValue().values().stream().anyMatch(u -> u.equalsIgnoreCase(username));
+                if (!stillThere) {
+                    left.add(entry.getKey());   // only report rooms the person has completely left
+                }
             }
             if (entry.getValue().isEmpty()) {
                 emptyRooms.add(entry.getKey());
@@ -106,5 +139,9 @@ public class PresenceService {
         }
         emptyRooms.forEach(roomMembers::remove);
         return new Departure(username, left);
+    }
+
+    private static String lower(String username) {
+        return username.toLowerCase(Locale.ROOT);
     }
 }

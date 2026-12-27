@@ -7,10 +7,12 @@ import com.vishal.livechat.dto.Dtos.RoomResponse;
 import com.vishal.livechat.repo.AccountRepository;
 import com.vishal.livechat.repo.MemberRepository;
 import com.vishal.livechat.repo.RoomRepository;
-import java.util.HashSet;
+import com.vishal.livechat.service.RoomPermissions.Role;
 import java.util.List;
 import java.util.Locale;
-import java.util.Set;
+import java.util.Map;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -19,11 +21,12 @@ import org.springframework.transaction.annotation.Transactional;
  * Channels and who may use them.
  *
  * Access: PUBLIC channels can be read and used by any logged-in user. PRIVATE channels are visible
- * and usable only by their members; the owner is a member and is the only one who can invite. A
- * non-member gets the same "not found" as for a channel that does not exist.
+ * and usable only by their members. A non-member gets the same "not found" as for a channel that
+ * does not exist. Who may moderate is decided by {@link RoomPermissions}.
  *
  * Joining: "joined" (a row in room_member) decides what shows in a user's sidebar. Public channels
  * can be browsed, joined and left at any time. Private channels are joined by invitation only.
+ * The owner cannot leave their own channel (they delete it instead).
  */
 @Service
 public class RoomService {
@@ -32,36 +35,43 @@ public class RoomService {
     private final MemberRepository members;
     private final AccountRepository accounts;
     private final PresenceService presence;
+    private final RoomPermissions permissions;
     private final int maxRooms;
     private final String defaultRoom;
 
     // Constructor injection: Spring passes in the registered beans (like ASP.NET Core DI).
     public RoomService(RoomRepository rooms, MemberRepository members, AccountRepository accounts,
-                       PresenceService presence,
+                       PresenceService presence, RoomPermissions permissions,
                        @Value("${livechat.limits.max-rooms}") int maxRooms,
                        @Value("${livechat.default-room:general}") String defaultRoom) {
         this.rooms = rooms;
         this.members = members;
         this.accounts = accounts;
         this.presence = presence;
+        this.permissions = permissions;
         this.maxRooms = maxRooms;
         this.defaultRoom = defaultRoom;
     }
 
     /**
      * Channels the user may see: all public ones plus their private ones, each flagged with whether
-     * the user has joined it. A null user (not logged in) only sees public channels, none joined.
+     * the user has joined it and what they may do there. A null user (not logged in) only sees public
+     * channels, none joined.
      */
     @Transactional(readOnly = true)
     public List<RoomResponse> listVisible(String username) {
         if (username == null) {
             return rooms.findByVisibilityOrderByNameAsc(RoomVisibility.PUBLIC).stream()
-                    .map(room -> toResponse(room, false)).toList();
+                    .map(room -> toResponse(room, false, null, false)).toList();
         }
         String key = lower(username);
-        Set<Long> joined = new HashSet<>(members.findRoomIdsByUsername(key));
-        return rooms.findVisibleTo(key, RoomVisibility.PUBLIC).stream()
-                .map(room -> toResponse(room, joined.contains(room.getId()))).toList();
+        Map<Long, RoomMember> mine = members.findByUsername(key).stream()
+                .collect(Collectors.toMap(RoomMember::getRoomId, Function.identity()));
+        return rooms.findVisibleTo(key, RoomVisibility.PUBLIC).stream().map(room -> {
+            RoomMember membership = mine.get(room.getId());
+            Role role = permissions.roleFor(room, username, membership);
+            return toResponse(room, membership != null, role, permissions.isAdmin(room, role, username));
+        }).toList();
     }
 
     @Transactional
@@ -75,8 +85,8 @@ public class RoomService {
         }
         RoomVisibility kind = visibility == null ? RoomVisibility.PUBLIC : RoomVisibility.valueOf(visibility);
         Room saved = rooms.save(new Room(trimmed, owner, kind));
-        members.save(new RoomMember(saved.getId(), lower(owner)));   // the creator has joined their own channel
-        return toResponse(saved, true);
+        members.save(RoomMember.admin(saved.getId(), lower(owner)));   // the creator has joined, as admin
+        return toResponse(saved, true, Role.OWNER, true);
     }
 
     /** True if the room exists and the user (null = anonymous) may see and use it. */
@@ -115,18 +125,23 @@ public class RoomService {
         if (!members.existsByRoomIdAndUsername(roomId, key)) {
             members.save(new RoomMember(roomId, key));
         }
-        return toResponse(room, true);
+        Role role = permissions.roleOf(room, username);
+        return toResponse(room, true, role, permissions.isAdmin(room, role, username));
     }
 
-    /** Leaves a public channel. Private channels cannot be left yet. */
+    /**
+     * Leaves a channel (public or private). Leaving a private channel means you need a new invitation
+     * to return. The owner cannot leave: they delete the channel instead. A leaving admin loses the role.
+     */
     @Transactional
     public RoomResponse leave(Long roomId, String username) {
         Room room = requireAccessible(roomId, username);
-        if (room.getVisibility() == RoomVisibility.PRIVATE) {
-            throw ChatException.badRequest("CANNOT_LEAVE_PRIVATE", "Leaving a private channel is not supported yet");
+        if (room.getOwner() != null && room.getOwner().equalsIgnoreCase(username)) {
+            throw ChatException.badRequest("OWNER_CANNOT_LEAVE",
+                    "You created this channel, so you cannot leave it. Delete the channel instead.");
         }
         members.deleteByRoomIdAndUsername(roomId, lower(username));
-        return toResponse(room, false);
+        return toResponse(room, false, null, permissions.isAdmin(room, null, username));
     }
 
     /** On a user's very first login (no channels yet), join them to the default public channel. */
@@ -142,15 +157,15 @@ public class RoomService {
 
     // ---- private channel invitations ----
 
-    /** Owner invites a user to a private channel. Inviting someone twice is harmless. */
+    /** An admin invites a registered user to a private channel. Inviting someone twice is harmless. */
     @Transactional
     public RoomResponse addMember(Long roomId, String actor, String newMember) {
         Room room = requireAccessible(roomId, actor);
         if (room.getVisibility() != RoomVisibility.PRIVATE) {
             throw ChatException.badRequest("NOT_PRIVATE", "Only private rooms have a member list");
         }
-        if (room.getOwner() == null || !room.getOwner().equalsIgnoreCase(actor)) {
-            throw ChatException.forbidden("NOT_OWNER", "Only the room owner can invite people");
+        if (!permissions.isAdmin(room, actor)) {
+            throw ChatException.forbidden("NOT_ADMIN", "Only channel admins can invite people");
         }
         String key = lower(newMember);
         if (!accounts.existsByUsernameLower(key)) {
@@ -159,17 +174,7 @@ public class RoomService {
         if (!members.existsByRoomIdAndUsername(roomId, key)) {
             members.save(new RoomMember(roomId, key));
         }
-        return toResponse(room, true);   // from the invitee's point of view they are now a member
-    }
-
-    /** Members of a private channel (empty for public ones). Only people who can see the room may ask. */
-    @Transactional(readOnly = true)
-    public List<String> members(Long roomId, String actor) {
-        Room room = requireAccessible(roomId, actor);
-        if (room.getVisibility() != RoomVisibility.PRIVATE) {
-            return List.of();
-        }
-        return members.findByRoomIdOrderByUsernameAsc(roomId).stream().map(RoomMember::getUsername).toList();
+        return toResponse(room, true, Role.MEMBER, false);   // from the invitee's point of view
     }
 
     private boolean accessible(Room room, String username) {
@@ -179,9 +184,9 @@ public class RoomService {
         return username != null && members.existsByRoomIdAndUsername(room.getId(), lower(username));
     }
 
-    private RoomResponse toResponse(Room room, boolean member) {
+    private RoomResponse toResponse(Room room, boolean member, Role role, boolean admin) {
         return new RoomResponse(room.getId(), room.getName(), presence.onlineCount(room.getId()),
-                room.getVisibility().name(), room.getOwner(), member);
+                room.getVisibility().name(), room.getOwner(), member, role == null ? null : role.name(), admin);
     }
 
     private static String lower(String username) {

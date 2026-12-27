@@ -27,15 +27,24 @@ management:
 livechat:
   # New users are joined to this public channel on their first login.
   default-room: general
+  # Comma-separated usernames that act as admins in every PUBLIC channel (so the built-in channels can be
+  # moderated). They get no special access to private channels. Example: SITE_ADMINS=vishalcr7
+  site-admins: ${SITE_ADMINS:}
+  proxy:
+    # How many trusted proxies sit in front of the app (0 = none, ignore X-Forwarded-For). Used for per-IP limits.
+    hops: 0
   auth:
     bcrypt-strength: 10          # cost factor: each +1 doubles the hashing time
-    max-failed-logins: 5         # failed attempts per username before it is locked...
+    max-failed-logins: 5         # failed attempts per username AND network before that pair is locked...
     lockout-minutes: 15          # ...for this many minutes
+    register-per-ip-per-hour: 10
+    login-per-ip-per-10min: 60
     reserved-usernames: admin,administrator,root,system,moderator,mod,support,livechat,everyone,here,channel,server,null,undefined,you
   jwt:
     # Development-only secret (min 32 bytes). Production MUST set LIVECHAT_JWT_SECRET.
     secret: ${LIVECHAT_JWT_SECRET:dev-only-secret-change-me-dev-only-secret-change-me}
-    ttl-hours: 12
+    ttl-hours: 2                 # a token lasts 2 hours; the page swaps it for a fresh one every 30 minutes
+    max-session-hours: 24        # ...but never past 24 hours after the original login
   # Comma-separated list of extra allowed WebSocket origins. Empty = same origin only.
   allowed-origins: ${ALLOWED_ORIGINS:}
   rate-limit:
@@ -46,3 +55,5 @@ livechat:
     max-message-length: 500
     history-default: 50
     history-max: 100
+    edit-window-minutes: 15      # how long after sending a message can still be edited
+    max-sessions-per-user: 5     # tabs/devices one account may have open at once

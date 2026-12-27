@@ -39,8 +39,13 @@ import org.springframework.web.socket.messaging.WebSocketStompClient;
  * (HTTP login, then a real WebSocket/STOMP connection). The message converter is String-based
  * so the test sees the raw JSON the server sends.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties = "livechat.auth.bcrypt-strength=4")   // cheapest BCrypt cost so the tests stay fast
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
+        "livechat.auth.bcrypt-strength=4",               // cheapest BCrypt cost so the tests stay fast
+        "livechat.auth.register-per-ip-per-hour=1000",   // many test accounts come from one address
+        "livechat.auth.login-per-ip-per-10min=1000",
+        "livechat.site-admins=siteboss",                 // a site admin who can moderate public channels
+        "livechat.limits.max-sessions-per-user=3"        // small limit so the "too many tabs" test is quick
+})
 class LiveChatIntegrationTest {
 
     private static final String PASSWORD = "correct-horse-1";
@@ -127,6 +132,16 @@ class LiveChatIntegrationTest {
 
     private HttpResponse<String> delete(String path, String token) throws Exception {
         HttpRequest.Builder b = HttpRequest.newBuilder(URI.create("http://localhost:" + port + path)).DELETE();
+        if (token != null) {
+            b.header("Authorization", "Bearer " + token);
+        }
+        return http.send(b.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private HttpResponse<String> patch(String path, String json, String token) throws Exception {
+        HttpRequest.Builder b = HttpRequest.newBuilder(URI.create("http://localhost:" + port + path))
+                .header("Content-Type", "application/json")
+                .method("PATCH", HttpRequest.BodyPublishers.ofString(json));
         if (token != null) {
             b.header("Authorization", "Bearer " + token);
         }
@@ -270,13 +285,43 @@ class LiveChatIntegrationTest {
     }
 
     @Test
-    void secondConnectionWithTheSameUsernameIsRejected() throws Exception {
+    void oneAccountCanUseSeveralTabsUpToTheLimit() throws Exception {
         String token = login("ivy");
         StompSession first = connect(token);
-        assertThat(first.isConnected()).isTrue();
+        StompSession second = connect(token);   // a second tab or device is fine now
+        StompSession third = connect(token);
+        assertThat(first.isConnected() && second.isConnected() && third.isConnected()).isTrue();
 
-        assertThatThrownBy(() -> connect(token)).isNotNull();
-        assertThat(post("/api/login", credentials("ivy", PASSWORD), null).statusCode()).isEqualTo(409);
+        assertThatThrownBy(() -> connect(token)).isNotNull();   // the limit (3 in this test) is enforced
+        assertThat(post("/api/login", credentials("ivy", PASSWORD), null).statusCode()).isEqualTo(200);   // logging in again is fine
+    }
+
+    @Test
+    void everyTabOfAnAccountReceivesItsPrivateMessages() throws Exception {
+        String token = login("multitab");
+        StompSession tabOne = connect(token);
+        StompSession tabTwo = connect(token);
+        StompSession sender = connect(login("multisender"));
+        BlockingQueue<String> inboxOne = subscribe(tabOne, "/user/queue/private");
+        BlockingQueue<String> inboxTwo = subscribe(tabTwo, "/user/queue/private");
+        pause();
+
+        publish(sender, "/app/chat.private", "{\"to\":\"multitab\",\"text\":\"to every tab\"}");
+
+        assertThat(inboxOne.poll(5, TimeUnit.SECONDS)).contains("to every tab");
+        assertThat(inboxTwo.poll(5, TimeUnit.SECONDS)).contains("to every tab");
+    }
+
+    @Test
+    void aSessionTokenCanBeRefreshedButGarbageCannot() throws Exception {
+        String token = login("refresher");
+
+        HttpResponse<String> fresh = post("/api/session/refresh", "{}", token);
+
+        assertThat(fresh.statusCode()).isEqualTo(200);
+        assertThat(fresh.body()).contains("\"username\":\"refresher\"").contains("\"token\"");
+        assertThat(post("/api/session/refresh", "{}", "garbage.token.value").statusCode()).isEqualTo(401);
+        assertThat(post("/api/session/refresh", "{}", null).statusCode()).isEqualTo(401);
     }
 
     @Test
@@ -417,6 +462,84 @@ class LiveChatIntegrationTest {
         assertThat(eliInbox.poll(5, TimeUnit.SECONDS)).contains("case test").contains("Dina");
     }
 
+    // ---------- message ticks (sent / delivered / seen) ----------
+
+    @Test
+    void ticksGoFromSentToDeliveredToSeenAndOnlyTheAuthorLearnsIt() throws Exception {
+        long room = roomId("general");
+        String aliceToken = login("tickera");
+        String bobToken = login("tickerb");
+        StompSession alice = connect(aliceToken);
+        StompSession bob = connect(bobToken);
+        BlockingQueue<String> aliceMessages = subscribe(alice, "/topic/room." + room + ".messages");
+        BlockingQueue<String> bobMessages = subscribe(bob, "/topic/room." + room + ".messages");
+        BlockingQueue<String> aliceReceipts = subscribe(alice, "/user/queue/receipts");
+        BlockingQueue<String> bobReceipts = subscribe(bob, "/user/queue/receipts");
+        pause();
+        publish(alice, "/app/room.join/" + room, "{}");
+        publish(bob, "/app/room.join/" + room, "{}");
+        pause();
+
+        publish(alice, "/app/chat.send/" + room, "{\"text\":\"tick me\"}");
+        String sent = aliceMessages.poll(5, TimeUnit.SECONDS);
+        assertThat(sent).contains("tick me").contains("\"status\":\"SENT\"");   // one tick: saved
+        long id = idOf(sent);
+        assertThat(bobMessages.poll(5, TimeUnit.SECONDS)).contains("tick me");
+
+        publish(bob, "/app/chat.delivered/" + room, "{\"messageIds\":[" + id + "]}");
+        assertThat(aliceReceipts.poll(5, TimeUnit.SECONDS)).contains("DELIVERED").contains(String.valueOf(id));   // grey double tick
+
+        publish(bob, "/app/chat.seen/" + room, "{\"upToMessageId\":" + id + "}");
+        assertThat(aliceReceipts.poll(5, TimeUnit.SECONDS)).contains("SEEN").contains("tickerb");                  // green double tick
+
+        // survives a refresh: the author's history shows it, other readers learn nothing about receipts
+        assertThat(getResponse("/api/rooms/" + room + "/messages", aliceToken).body())
+                .contains("\"seenBy\":[\"tickerb\"]");
+        assertThat(getResponse("/api/rooms/" + room + "/messages", bobToken).body())
+                .doesNotContain("\"seenBy\":[\"tickerb\"]");
+        assertThat(getResponse("/api/rooms/" + room + "/messages", null).body())
+                .doesNotContain("\"seenBy\":[\"tickerb\"]");
+        assertThat(bobReceipts.poll(1, TimeUnit.SECONDS)).isNull();   // bob is never told about alice's receipts
+    }
+
+    @Test
+    void viewingYourOwnMessageDoesNotCreateAReceipt() throws Exception {
+        long room = roomId("general");
+        StompSession carl = connect(login("tickerc"));
+        BlockingQueue<String> messages = subscribe(carl, "/topic/room." + room + ".messages");
+        BlockingQueue<String> receipts = subscribe(carl, "/user/queue/receipts");
+        pause();
+        publish(carl, "/app/room.join/" + room, "{}");
+        pause();
+        publish(carl, "/app/chat.send/" + room, "{\"text\":\"talking to myself\"}");
+        long id = idOf(messages.poll(5, TimeUnit.SECONDS));
+
+        publish(carl, "/app/chat.delivered/" + room, "{\"messageIds\":[" + id + "]}");
+        publish(carl, "/app/chat.seen/" + room, "{\"upToMessageId\":" + id + "}");
+
+        assertThat(receipts.poll(1, TimeUnit.SECONDS)).isNull();
+    }
+
+    @Test
+    void receiptsFromSomeoneWhoHasNotJoinedTheRoomAreIgnoredQuietly() throws Exception {
+        long room = roomId("general");
+        StompSession author = connect(login("tickere"));
+        StompSession outsider = connect(login("tickerf"));
+        BlockingQueue<String> messages = subscribe(author, "/topic/room." + room + ".messages");
+        BlockingQueue<String> authorReceipts = subscribe(author, "/user/queue/receipts");
+        BlockingQueue<String> outsiderErrors = subscribe(outsider, "/user/queue/errors");
+        pause();
+        publish(author, "/app/room.join/" + room, "{}");
+        pause();
+        publish(author, "/app/chat.send/" + room, "{\"text\":\"anyone?\"}");
+        long id = idOf(messages.poll(5, TimeUnit.SECONDS));
+
+        publish(outsider, "/app/chat.seen/" + room, "{\"upToMessageId\":" + id + "}");
+
+        assertThat(authorReceipts.poll(1, TimeUnit.SECONDS)).isNull();   // no tick for a non-member
+        assertThat(outsiderErrors.poll(1, TimeUnit.SECONDS)).isNull();   // and no scary error either
+    }
+
     // ---------- accounts ----------
 
     @Test
@@ -491,6 +614,216 @@ class LiveChatIntegrationTest {
         assertThat(post("/api/rooms/" + id + "/members", "{\"username\":\"realperson\"}", owner).statusCode()).isEqualTo(200);
     }
 
+    // ---------- editing and deleting messages ----------
+
+    /** Waits up to 5 seconds for a message that contains the text, ignoring unrelated events. */
+    private static String awaitContaining(BlockingQueue<String> queue, String needle) throws InterruptedException {
+        long end = System.currentTimeMillis() + 5_000;
+        while (System.currentTimeMillis() < end) {
+            String message = queue.poll(500, TimeUnit.MILLISECONDS);
+            if (message != null && message.contains(needle)) {
+                return message;
+            }
+        }
+        return null;
+    }
+
+    @Test
+    void anAuthorCanEditAndDeleteTheirMessageAndEveryoneInTheRoomSeesIt() throws Exception {
+        long room = roomId("general");
+        String authorToken = login("editauthor");
+        String readerToken = login("editreader");
+        StompSession author = connect(authorToken);
+        StompSession reader = connect(readerToken);
+        BlockingQueue<String> authorInbox = subscribe(author, "/topic/room." + room + ".messages");
+        BlockingQueue<String> readerInbox = subscribe(reader, "/topic/room." + room + ".messages");
+        pause();
+        publish(author, "/app/room.join/" + room, "{}");
+        publish(reader, "/app/room.join/" + room, "{}");
+        pause();
+        publish(author, "/app/chat.send/" + room, "{\"text\":\"frist post\"}");
+        long id = idOf(authorInbox.poll(5, TimeUnit.SECONDS));
+        assertThat(readerInbox.poll(5, TimeUnit.SECONDS)).contains("frist post");
+        String path = "/api/rooms/" + room + "/messages/" + id;
+
+        HttpResponse<String> edited = patch(path, "{\"text\":\"first post\"}", authorToken);
+        assertThat(edited.statusCode()).isEqualTo(200);
+        assertThat(edited.body()).contains("first post").contains("\"edited\":true");
+        assertThat(awaitContaining(readerInbox, "first post")).contains("\"edited\":true").contains("\"id\":" + id);
+
+        assertThat(patch(path, "{\"text\":\"hacked\"}", readerToken).statusCode()).isEqualTo(403);   // not the author
+        assertThat(delete(path, readerToken).statusCode()).isEqualTo(403);                          // not an admin
+        assertThat(patch(path, "{\"text\":\"   \"}", authorToken).statusCode()).isEqualTo(400);     // blank edit refused
+
+        HttpResponse<String> deleted = delete(path, authorToken);
+        assertThat(deleted.statusCode()).isEqualTo(200);
+        assertThat(deleted.body()).contains("\"deleted\":true").doesNotContain("first post");
+        assertThat(awaitContaining(readerInbox, "\"deleted\":true")).contains("\"id\":" + id);
+        String history = getResponse("/api/rooms/" + room + "/messages", readerToken).body();
+        assertThat(history).contains("\"id\":" + id).doesNotContain("first post");   // the text is gone for good
+        assertThat(patch(path, "{\"text\":\"again\"}", authorToken).statusCode()).isEqualTo(400);   // cannot edit a deleted message
+    }
+
+    @Test
+    void siteAdminsCanModeratePublicBuiltInChannelsButOrdinaryMembersCannot() throws Exception {
+        long room = roomId("general");
+        String spammerToken = login("spammer");
+        StompSession spammer = connect(spammerToken);
+        BlockingQueue<String> inbox = subscribe(spammer, "/topic/room." + room + ".messages");
+        pause();
+        publish(spammer, "/app/room.join/" + room, "{}");
+        pause();
+        publish(spammer, "/app/chat.send/" + room, "{\"text\":\"buy now\"}");
+        long id = idOf(inbox.poll(5, TimeUnit.SECONDS));
+        String path = "/api/rooms/" + room + "/messages/" + id;
+
+        assertThat(delete(path, login("bystander")).statusCode()).isEqualTo(403);
+
+        HttpResponse<String> removed = delete(path, login("siteboss"));
+        assertThat(removed.statusCode()).isEqualTo(200);
+        assertThat(removed.body()).contains("\"deleted\":true").contains("\"deletedBy\":\"siteboss\"").doesNotContain("buy now");
+    }
+
+    // ---------- channel admins ----------
+
+    @Test
+    void ownersPromoteAndDemoteAdminsAndAdminsModerateMessages() throws Exception {
+        String owner = login("chanowner");
+        String member = login("chanmember");
+        String third = login("chanthird");
+        long id = idOf(post("/api/rooms", "{\"name\":\"club-roles\",\"visibility\":\"PUBLIC\"}", owner).body());
+        post("/api/rooms/" + id + "/join", "{}", member);
+        post("/api/rooms/" + id + "/join", "{}", third);
+        StompSession ownerSession = connect(owner);
+        BlockingQueue<String> ownerInbox = subscribe(ownerSession, "/topic/room." + id + ".messages");
+        BlockingQueue<String> roleEvents = subscribe(ownerSession, "/topic/room." + id + ".roles");
+        pause();
+        publish(ownerSession, "/app/room.join/" + id, "{}");
+        pause();
+        publish(ownerSession, "/app/chat.send/" + id, "{\"text\":\"owner says hi\"}");
+        long messageId = idOf(ownerInbox.poll(5, TimeUnit.SECONDS));
+        String messagePath = "/api/rooms/" + id + "/messages/" + messageId;
+
+        // plain members can neither promote nor moderate
+        assertThat(post("/api/rooms/" + id + "/admins", "{\"username\":\"chanthird\"}", member).statusCode()).isEqualTo(403);
+        assertThat(delete(messagePath, member).statusCode()).isEqualTo(403);
+
+        // the owner makes chanmember an admin, and a live event goes out
+        HttpResponse<String> promoted = post("/api/rooms/" + id + "/admins", "{\"username\":\"chanmember\"}", owner);
+        assertThat(promoted.statusCode()).isEqualTo(200);
+        assertThat(promoted.body()).contains("chanmember").contains("\"role\":\"ADMIN\"");
+        assertThat(awaitContaining(roleEvents, "chanmember")).contains("ADMIN");
+        assertThat(getResponse("/api/rooms", member).body())
+                .containsPattern("\"name\":\"club-roles\"[^}]*\"role\":\"ADMIN\",\"admin\":true");
+        String memberList = getResponse("/api/rooms/" + id + "/members", member).body();
+        assertThat(memberList.indexOf("chanowner")).isLessThan(memberList.indexOf("chanmember"));   // owner listed first
+        assertThat(memberList).contains("OWNER");
+
+        // the new admin can promote someone else and delete the owner's message
+        assertThat(post("/api/rooms/" + id + "/admins", "{\"username\":\"chanthird\"}", member).statusCode()).isEqualTo(200);
+        HttpResponse<String> moderated = delete(messagePath, member);
+        assertThat(moderated.statusCode()).isEqualTo(200);
+        assertThat(moderated.body()).contains("\"deleted\":true").contains("\"deletedBy\":\"chanmember\"");
+
+        // nobody can demote the owner
+        assertThat(delete("/api/rooms/" + id + "/admins/chanowner", member).statusCode()).isEqualTo(403);
+        assertThat(delete("/api/rooms/" + id + "/admins/chanowner", owner).statusCode()).isEqualTo(403);
+
+        // admins can demote each other; a demoted admin loses the powers
+        assertThat(delete("/api/rooms/" + id + "/admins/chanmember", third).statusCode()).isEqualTo(200);
+        assertThat(post("/api/rooms/" + id + "/admins", "{\"username\":\"chanmember\"}", member).statusCode()).isEqualTo(403);
+    }
+
+    @Test
+    void onlyPeopleWhoHaveJoinedCanBePromoted() throws Exception {
+        String owner = login("promoteowner");
+        login("promotestranger");
+        long id = idOf(post("/api/rooms", "{\"name\":\"club-strangers\",\"visibility\":\"PUBLIC\"}", owner).body());
+
+        assertThat(post("/api/rooms/" + id + "/admins", "{\"username\":\"promotestranger\"}", owner).statusCode()).isEqualTo(404);
+    }
+
+    @Test
+    void aPrivateChannelAdminCanInviteSomeoneElse() throws Exception {
+        String owner = login("privowner");
+        String admin = login("privadmin");
+        login("privguest");
+        long id = idOf(post("/api/rooms", "{\"name\":\"secret-admins\",\"visibility\":\"PRIVATE\"}", owner).body());
+        post("/api/rooms/" + id + "/members", "{\"username\":\"privadmin\"}", owner);
+        post("/api/rooms/" + id + "/admins", "{\"username\":\"privadmin\"}", owner);
+
+        assertThat(post("/api/rooms/" + id + "/members", "{\"username\":\"privguest\"}", admin).statusCode()).isEqualTo(200);
+        assertThat(getResponse("/api/rooms/" + id + "/members", admin).body()).contains("privguest").contains("privadmin");
+    }
+
+    // ---------- deleting a channel ----------
+
+    @Test
+    void anAdminCanDeleteAChannelWithItsMessagesAndReceiptsAndMembersAreToldLive() throws Exception {
+        String owner = login("delowner");
+        String member = login("delmember");
+        String admin = login("deladmin");
+        long id = idOf(post("/api/rooms", "{\"name\":\"club-del\",\"visibility\":\"PUBLIC\"}", owner).body());
+        post("/api/rooms/" + id + "/join", "{}", member);
+        post("/api/rooms/" + id + "/join", "{}", admin);
+        post("/api/rooms/" + id + "/admins", "{\"username\":\"deladmin\"}", owner);
+
+        // give the channel real content: a message plus a "seen" receipt, so the cascade has work to do
+        StompSession memberSession = connect(member);
+        StompSession ownerSession = connect(owner);
+        BlockingQueue<String> messages = subscribe(memberSession, "/topic/room." + id + ".messages");
+        BlockingQueue<String> roomEvents = subscribe(memberSession, "/topic/rooms");
+        pause();
+        publish(memberSession, "/app/room.join/" + id, "{}");
+        publish(ownerSession, "/app/room.join/" + id, "{}");
+        pause();
+        publish(memberSession, "/app/chat.send/" + id, "{\"text\":\"about to vanish\"}");
+        long messageId = idOf(messages.poll(5, TimeUnit.SECONDS));
+        publish(ownerSession, "/app/chat.seen/" + id, "{\"upToMessageId\":" + messageId + "}");
+        Thread.sleep(500);
+
+        assertThat(delete("/api/rooms/" + id + "?confirmName=club-del", member).statusCode()).isEqualTo(403);   // plain member
+        assertThat(delete("/api/rooms/" + id + "?confirmName=wrong", owner).statusCode()).isEqualTo(400);      // wrong name
+        assertThat(delete("/api/rooms/" + id, owner).statusCode()).isEqualTo(400);                             // no confirmation
+        assertThat(getResponse("/api/rooms/" + id + "/messages", member).statusCode()).isEqualTo(200);         // still there
+
+        assertThat(delete("/api/rooms/" + id + "?confirmName=club-del", admin).statusCode()).isEqualTo(204);   // a promoted admin may
+        assertThat(awaitContaining(roomEvents, "DELETED")).contains("club-del").contains("deladmin");
+        assertThat(getResponse("/api/rooms/" + id + "/messages", member).statusCode()).isEqualTo(404);
+        assertThat(getResponse("/api/rooms", member).body()).doesNotContain("club-del");
+        assertThat(getResponse("/api/rooms/" + id + "/members", owner).statusCode()).isEqualTo(404);
+    }
+
+    @Test
+    void builtInChannelsCannotBeDeletedByAnyone() throws Exception {
+        long general = roomId("general");
+
+        assertThat(delete("/api/rooms/" + general + "?confirmName=general", login("someuser")).statusCode()).isEqualTo(400);
+        assertThat(delete("/api/rooms/" + general + "?confirmName=general", login("siteboss")).statusCode()).isEqualTo(400);
+        assertThat(getResponse("/api/rooms/" + general + "/messages", null).statusCode()).isEqualTo(200);
+    }
+
+    @Test
+    void deletingAPrivateChannelOnlyTellsItsMembers() throws Exception {
+        String owner = login("pdowner");
+        String guest = login("pdguest");
+        long id = idOf(post("/api/rooms", "{\"name\":\"secret-del\",\"visibility\":\"PRIVATE\"}", owner).body());
+        post("/api/rooms/" + id + "/members", "{\"username\":\"pdguest\"}", owner);
+        StompSession guestSession = connect(guest);
+        StompSession outsiderSession = connect(login("pdoutsider"));
+        BlockingQueue<String> guestEvents = subscribe(guestSession, "/user/queue/rooms");
+        BlockingQueue<String> outsiderEvents = subscribe(outsiderSession, "/user/queue/rooms");
+        BlockingQueue<String> publicEvents = subscribe(outsiderSession, "/topic/rooms");
+        pause();
+
+        assertThat(delete("/api/rooms/" + id + "?confirmName=secret-del", owner).statusCode()).isEqualTo(204);
+
+        assertThat(awaitContaining(guestEvents, "DELETED")).contains("secret-del");
+        assertThat(awaitContaining(outsiderEvents, "secret-del")).isNull();   // outsiders never hear about a private channel
+        assertThat(awaitContaining(publicEvents, "secret-del")).isNull();
+        assertThat(getResponse("/api/rooms/" + id + "/messages", guest).statusCode()).isEqualTo(404);
+    }
+
     // ---------- browsing, joining and leaving channels ----------
 
     @Test
@@ -514,13 +847,28 @@ class LiveChatIntegrationTest {
     }
 
     @Test
-    void privateChannelsNeedAnInvitationToJoinAndCannotBeLeft() throws Exception {
+    void privateChannelsNeedAnInvitationToJoinAndTheOwnerCannotLeave() throws Exception {
         String greta = login("greta");
         String hugo = login("hugo");
         long id = idOf(post("/api/rooms", "{\"name\":\"secret-six\",\"visibility\":\"PRIVATE\"}", greta).body());
 
         assertThat(post("/api/rooms/" + id + "/join", "{}", hugo).statusCode()).isEqualTo(404);
-        assertThat(delete("/api/rooms/" + id + "/membership", greta).statusCode()).isEqualTo(400);
+        assertThat(delete("/api/rooms/" + id + "/membership", greta).statusCode()).isEqualTo(400);   // owners delete instead
+    }
+
+    @Test
+    void anInvitedMemberCanLeaveAPrivateChannelAndThenCannotSeeItAgain() throws Exception {
+        String owner = login("leaveowner");
+        String guest = login("leaveguest");
+        long id = idOf(post("/api/rooms", "{\"name\":\"secret-leave\",\"visibility\":\"PRIVATE\"}", owner).body());
+        post("/api/rooms/" + id + "/members", "{\"username\":\"leaveguest\"}", owner);
+        assertThat(getResponse("/api/rooms/" + id + "/messages", guest).statusCode()).isEqualTo(200);
+
+        assertThat(delete("/api/rooms/" + id + "/membership", guest).statusCode()).isEqualTo(200);
+
+        assertThat(getResponse("/api/rooms/" + id + "/messages", guest).statusCode()).isEqualTo(404);
+        assertThat(getResponse("/api/rooms", guest).body()).doesNotContain("secret-leave");
+        assertThat(post("/api/rooms/" + id + "/join", "{}", guest).statusCode()).isEqualTo(404);   // needs a new invitation
     }
 
     @Test
