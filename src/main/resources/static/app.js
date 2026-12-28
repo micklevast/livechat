@@ -646,6 +646,7 @@
     state.user = username;
     saveSession();
     els.me.textContent = username;
+    $('account-avatar').textContent = username.charAt(0).toUpperCase();
     els.loginView.classList.add('hidden');
     els.chatView.classList.remove('hidden');
     initNav();
@@ -716,7 +717,26 @@
     els.loginView.classList.remove('hidden');
     showError(els.loginError, message || '');
   }
-  els.logoutBtn.addEventListener('click', () => logout(''));
+  els.logoutBtn.addEventListener('click', () => { closeAccountMenu(); logout(''); });
+
+  // ---------- account menu (bottom of the sidebar) ----------
+  const accountMenu = $('account-menu');
+  const accountBtn = $('account-btn');
+  function closeAccountMenu() {
+    accountMenu.classList.add('hidden');
+    accountBtn.setAttribute('aria-expanded', 'false');
+  }
+  accountBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const open = accountMenu.classList.toggle('hidden') === false;
+    accountBtn.setAttribute('aria-expanded', String(open));
+    if (open) accountMenu.querySelector('button:not(.hidden)').focus();
+  });
+  accountMenu.addEventListener('click', (e) => { if (e.target.closest('button')) closeAccountMenu(); });
+  document.addEventListener('click', (e) => { if (!e.target.closest('.account-bar')) closeAccountMenu(); });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !accountMenu.classList.contains('hidden')) { closeAccountMenu(); accountBtn.focus(); }
+  });
 
   els.loginForm.addEventListener('submit', async (e) => {
     e.preventDefault();

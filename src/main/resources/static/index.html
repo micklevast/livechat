@@ -8,7 +8,7 @@
   <meta name="color-scheme" content="dark">
   <title>LiveChat</title>
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="style.css?v=10">
+  <link rel="stylesheet" href="style.css?v=11">
 </head>
 <body>
   <!-- Landing + login screen -->
@@ -152,10 +152,6 @@
           </svg>
         </button>
       </header>
-      <button type="button" id="logout-btn" class="ghost">Log out</button>
-      <button type="button" id="change-pw-btn" class="link-btn">Change password</button>
-      <button type="button" id="admin-reset-btn" class="link-btn hidden" title="Site admins only">Admin: reset a password</button>
-      <button type="button" id="recovery-btn" class="link-btn" title="Create a new recovery code for resetting a forgotten password">Recovery code</button>
       <h2>My channels</h2>
       <ul id="rooms"></ul>
       <button id="notify-btn" type="button" class="hidden" title="Get a pop-up when a message arrives in another channel (only while this page is open)">Turn on notifications</button>
@@ -174,6 +170,21 @@
       <h2>Online here</h2>
       <ul id="online"></ul>
       <p class="muted small">Click a name to send a private message.</p>
+
+      <!-- Account actions live at the bottom of the panel (pinned), like in most chat apps. -->
+      <div class="account-bar">
+        <div id="account-menu" class="account-menu hidden" role="menu" aria-label="Account">
+          <button type="button" role="menuitem" id="change-pw-btn">Change password</button>
+          <button type="button" role="menuitem" id="recovery-btn" title="Create a new recovery code for resetting a forgotten password">Recovery code</button>
+          <button type="button" role="menuitem" id="admin-reset-btn" class="hidden" title="Site admins only">Admin: reset a password</button>
+          <button type="button" role="menuitem" id="logout-btn" class="logout">Log out</button>
+        </div>
+        <button type="button" id="account-btn" class="account-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="account-menu">
+          <span class="avatar" id="account-avatar" aria-hidden="true"></span>
+          <span class="account-label">Account</span>
+          <svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true"><path d="M5 12l5-5 5 5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>
+        </button>
+      </div>
     </aside>
 
     <!-- dims the chat behind the sidebar drawer on phones; tapping it closes the drawer -->
@@ -312,6 +323,6 @@
 
   <!-- STOMP client library, bundled with the app (see vendor/README.md): no third-party host involved. -->
   <script src="vendor/stomp.umd.min.js"></script>
-  <script src="app.js?v=10"></script>
+  <script src="app.js?v=11"></script>
 </body>
 </html>
