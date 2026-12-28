@@ -42,6 +42,7 @@
     rows: new Map(),       // message id -> { row, body, edited, actions, ticks, msg } for the current room
     lastIncomingId: 0,     // newest message from someone else that this browser has received
     seenUpTo: 0,           // newest message id we already told the server we have seen
+    undo: new Map(),       // message id -> time until which I may still undo my delete
     unread: new Map(),     // channel id -> number of unread messages (sidebar badges, tab title)
     downTimer: null,       // fires when the connection has been down long enough to suspect a sleeping server
   };
@@ -236,9 +237,24 @@
   function renderMessage(entry) {
     const m = entry.msg;
     entry.row.classList.toggle('deleted', !!m.deleted);
-    entry.body.textContent = m.deleted
-      ? (!m.deletedBy || same(m.deletedBy, m.sender) ? 'This message was deleted' : `Removed by ${m.deletedBy}`)
-      : m.text;
+    const canUndo = m.deleted && same(m.deletedBy, state.user) && (state.undo.get(m.id) || 0) > Date.now();
+    if (m.deleted) {
+      const mine = same(m.deletedBy, state.user);
+      entry.body.textContent = !m.deletedBy || same(m.deletedBy, m.sender)
+        ? (mine ? 'You deleted this message' : 'This message was deleted')
+        : (mine ? `You removed ${m.sender}'s message` : `Removed by ${m.deletedBy}`);
+      if (canUndo) {
+        // Undo sits right next to the deleted line, like in WhatsApp.
+        const undo = document.createElement('button');
+        undo.type = 'button';
+        undo.className = 'inline-undo';
+        undo.textContent = 'Undo';
+        undo.addEventListener('click', () => undoDelete(entry));
+        entry.body.append(' ', undo);
+      }
+    } else {
+      entry.body.textContent = m.text;
+    }
     entry.edited.classList.toggle('hidden', !(m.edited && !m.deleted));
     if (entry.ticks) entry.ticks.classList.toggle('hidden', !!m.deleted);
     renderActions(entry);
@@ -316,46 +332,39 @@
   // After deleting, a message can be brought back for a short while (the server allows 60 s; the toast shows 55 s).
   const UNDO_MS = 55 * 1000;
 
+  /** After the undo window closes the row goes back to a plain "deleted" line. */
+  function armUndo(roomId, messageId) {
+    setTimeout(() => {
+      state.undo.delete(messageId);
+      const entry = state.rows.get(messageId);
+      if (entry) renderMessage(entry);
+    }, UNDO_MS);
+  }
+
+  async function undoDelete(entry) {
+    const m = entry.msg;
+    try {
+      const restored = await api(`/api/rooms/${m.roomId || state.room.id}/messages/${m.id}/restore`, { method: 'POST' });
+      state.undo.delete(m.id);
+      updateMessage(restored);
+      showNotice('');
+    } catch (err) {
+      state.undo.delete(m.id);
+      renderMessage(entry);
+      showNotice(err.message, false);
+    }
+  }
+
   async function removeMessage(entry) {
     const roomId = state.room.id;
     const messageId = entry.msg.id;
     try {
-      updateMessage(await api(`/api/rooms/${roomId}/messages/${messageId}`, { method: 'DELETE' }));
+      const deleted = await api(`/api/rooms/${roomId}/messages/${messageId}`, { method: 'DELETE' });
+      state.undo.set(messageId, Date.now() + UNDO_MS);   // remember it BEFORE drawing, so the row shows its Undo
+      updateMessage(deleted);
       showNotice('');
-      showUndoToast(roomId, messageId);
+      armUndo(roomId, messageId);
     } catch (err) { showNotice(err.message, false); }
-  }
-
-  function showUndoToast(roomId, messageId) {
-    const toast = document.createElement('div');
-    toast.className = 'toast';
-    const text = document.createElement('span');
-    text.textContent = 'Message deleted.';
-    const undo = document.createElement('button');
-    undo.type = 'button';
-    undo.textContent = 'Undo';
-    const bar = document.createElement('span');
-    bar.className = 'bar';
-    bar.style.animationDuration = UNDO_MS + 'ms';
-    toast.append(text, undo, bar);
-    $('toasts').appendChild(toast);
-    const timer = setTimeout(() => toast.remove(), UNDO_MS);
-    undo.addEventListener('click', async () => {
-      undo.disabled = true;
-      try {
-        const restored = await api(`/api/rooms/${roomId}/messages/${messageId}/restore`, { method: 'POST' });
-        clearTimeout(timer);
-        if (state.room && state.room.id === roomId) updateMessage(restored);
-        text.textContent = 'Message restored.';
-        undo.remove(); bar.remove();
-        setTimeout(() => toast.remove(), 2000);
-      } catch (err) {
-        text.textContent = err.message;
-        undo.remove(); bar.remove();
-        clearTimeout(timer);
-        setTimeout(() => toast.remove(), 4000);
-      }
-    });
   }
 
   /** An edit or deletion of a message that is already on screen (from the server, to everyone in the channel). */

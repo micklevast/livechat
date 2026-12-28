@@ -333,3 +333,8 @@ dialog::backdrop { background: rgba(0, 0, 0, .6); }
   text-transform: uppercase; color: #6f7894; background: transparent; }
 #rooms li.group-title:hover { background: transparent; }
 #rooms li.group-title:first-child { padding-top: 2px; }
+
+/* Undo right next to the deleted-message line. */
+.inline-undo { background: transparent; color: #8fb0ff; padding: 0 6px; margin-left: 4px; font-size: 13px; font-weight: 700;
+  font-style: normal; letter-spacing: .04em; text-transform: uppercase; border-radius: 4px; }
+.inline-undo:hover { background: rgba(143,176,255,.15); text-decoration: underline; }
