@@ -27,13 +27,14 @@ public class MessageService {
     private final RoomService rooms;
     private final RoomPermissions permissions;
     private final RateLimiter rateLimiter;
+    private final UndoBackupService undo;
     private final int maxLength;
     private final int historyDefault;
     private final int historyMax;
     private final Duration editWindow;
 
     public MessageService(MessageRepository messages, MessageReceiptRepository receipts, RoomService rooms,
-                          RoomPermissions permissions, RateLimiter rateLimiter,
+                          RoomPermissions permissions, RateLimiter rateLimiter, UndoBackupService undo,
                           @Value("${livechat.limits.max-message-length}") int maxLength,
                           @Value("${livechat.limits.history-default}") int historyDefault,
                           @Value("${livechat.limits.history-max}") int historyMax,
@@ -43,6 +44,7 @@ public class MessageService {
         this.rooms = rooms;
         this.permissions = permissions;
         this.rateLimiter = rateLimiter;
+        this.undo = undo;
         this.maxLength = maxLength;
         this.historyDefault = historyDefault;
         this.historyMax = historyMax;
@@ -115,8 +117,29 @@ public class MessageService {
         if (!message.isDeleted()) {
             message.markDeleted(actor, Instant.now());
             messages.save(message);
+            undo.noteDeletion();
         }
         return toResponse(message, List.of(), false);
+    }
+
+    /**
+     * Brings back a message you just deleted. Only the person who deleted it may, and only within the
+     * undo window (default 60 seconds); after that the text is gone for good.
+     */
+    @Transactional
+    public MessageResponse restore(Long roomId, Long messageId, String actor) {
+        rooms.requireAccessible(roomId, actor);
+        ChatMessage message = find(roomId, messageId);
+        if (!message.isDeleted() || !message.canRestore()
+                || Duration.between(message.getDeletedAt(), Instant.now()).compareTo(undo.window()) > 0) {
+            throw ChatException.badRequest("UNDO_EXPIRED", "That message can no longer be restored");
+        }
+        if (message.getDeletedBy() == null || !message.getDeletedBy().equalsIgnoreCase(actor)) {
+            throw ChatException.forbidden("NOT_DELETER", "Only the person who deleted a message can undo it");
+        }
+        message.restore();
+        messages.save(message);
+        return toResponse(message, List.of(), message.getSender().equalsIgnoreCase(actor));
     }
 
     /**

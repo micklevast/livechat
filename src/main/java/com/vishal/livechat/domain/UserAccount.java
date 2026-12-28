@@ -31,6 +31,16 @@ public class UserAccount {
     @Column(name = "created_at", nullable = false)
     private Instant createdAt;
 
+    /** BCrypt hash of the recovery code (never the code itself). Null until a code has been issued. */
+    @Column(name = "recovery_hash", length = 100)
+    private String recoveryHash;
+
+    @Column(name = "recovery_created_at")
+    private Instant recoveryCreatedAt;
+
+    @Column(name = "password_changed_at")
+    private Instant passwordChangedAt;
+
     protected UserAccount() {
     }
 
@@ -55,6 +65,24 @@ public class UserAccount {
 
     public String getPasswordHash() {
         return passwordHash;
+    }
+
+    public String getRecoveryHash() {
+        return recoveryHash;
+    }
+
+    public void setRecoveryHash(String hash) {
+        this.recoveryHash = hash;
+        this.recoveryCreatedAt = Instant.now();
+    }
+
+    public void setPasswordHash(String hash) {
+        this.passwordHash = hash;
+        this.passwordChangedAt = Instant.now();
+    }
+
+    public Instant getPasswordChangedAt() {
+        return passwordChangedAt;
     }
 
     public Instant getCreatedAt() {

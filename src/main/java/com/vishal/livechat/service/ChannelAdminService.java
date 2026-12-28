@@ -31,6 +31,10 @@ public class ChannelAdminService {
     public record DeletedChannel(Long id, String name, boolean privateChannel, List<String> memberUsernames) {
     }
 
+    /** Who was removed from which channel. */
+    public record RemovedMember(String username, String roomName) {
+    }
+
     private final RoomService rooms;
     private final RoomPermissions permissions;
     private final RoomRepository roomRepository;
@@ -92,6 +96,26 @@ public class ChannelAdminService {
             members.save(member);
         }
         return response(room, member);
+    }
+
+    /**
+     * An admin removes another member. The owner can never be removed, and you cannot remove yourself
+     * (use "Leave channel"). Their messages stay.
+     */
+    @Transactional
+    public RemovedMember removeMember(Long roomId, String actor, String target) {
+        Room room = requireAdmin(roomId, actor);
+        RoomMember member = requireMember(roomId, target);
+        if (permissions.roleFor(room, target, member) == Role.OWNER) {
+            throw ChatException.forbidden("OWNER_PROTECTED", "The channel owner cannot be removed");
+        }
+        if (member.getUsername().equalsIgnoreCase(actor)) {
+            throw ChatException.badRequest("CANNOT_REMOVE_SELF", "Use \"Leave channel\" to leave");
+        }
+        members.delete(member);
+        String display = accounts.findByUsernameLower(member.getUsername()).map(UserAccount::getUsername)
+                .orElse(member.getUsername());
+        return new RemovedMember(display, room.getName());
     }
 
     /**

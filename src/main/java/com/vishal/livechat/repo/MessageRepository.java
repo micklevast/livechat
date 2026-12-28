@@ -30,6 +30,11 @@ public interface MessageRepository extends JpaRepository<ChatMessage, Long> {
             """)
     List<UnreadCount> countUnreadByRoom(@Param("user") String lowerCaseUser);
 
+    /** Makes deletions final: erases the undo copy of messages deleted before the cutoff. */
+    @Modifying(flushAutomatically = true, clearAutomatically = true)
+    @Query("update ChatMessage m set m.deletedText = null where m.deletedText is not null and m.deletedAt < :cutoff")
+    int eraseUndoCopiesBefore(@Param("cutoff") Instant cutoff);
+
     /** The newest message id in a room, or 0 if it has none. */
     @Query("select coalesce(max(m.id), 0) from ChatMessage m where m.roomId = :roomId")
     Long maxIdInRoom(@Param("roomId") Long roomId);

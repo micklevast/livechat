@@ -41,7 +41,26 @@ public final class Dtos {
     }
 
     // ---- REST responses ----
-    public record LoginResponse(String token, String username) {
+    /** recoveryCode is set only when an account has just been created: the one and only time it is shown. */
+    public record LoginResponse(String token, String username, String recoveryCode) {
+        public LoginResponse(String token, String username) {
+            this(token, username, null);
+        }
+    }
+
+    /** Forgot password: prove ownership with the recovery code, then choose a new password. */
+    public record ResetPasswordRequest(
+            @NotBlank @Pattern(regexp = USERNAME_REGEX, message = "2-20 letters, digits or _") String username,
+            @NotBlank @Size(max = 40) String recoveryCode,
+            @NotBlank @Size(min = 8, max = 72, message = "must be 8 to 72 characters") String newPassword) {
+    }
+
+    /** A new recovery code is issued after a reset or on request; shown once. */
+    public record RecoveryCodeResponse(String recoveryCode) {
+    }
+
+    /** Re-enter your password to get a new recovery code (for accounts that have none yet, or lost it). */
+    public record PasswordConfirmRequest(@NotBlank @Size(max = 72) String password) {
     }
 
     /**

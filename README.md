@@ -26,6 +26,9 @@ Open it in two browser tabs, join the same room, and watch messages, "is typing"
 - **Real accounts:** register with a username and password (BCrypt-hashed), log in, log out. Usernames are unique ignoring case, and some names (`admin`, `system`, ...) are reserved
 - JWT issued at login (2 hours) and checked on every REST call and WebSocket connection. The page keeps it in the browser, so a **refresh keeps you logged in**, and so does **closing the tab for up to 10 minutes** (open the site again within 10 minutes and you are straight back in; after that you log in again). It swaps the token for a fresh one every 25 minutes, up to 24 hours after the original login. Logging out in one tab logs out the others
 - **Several tabs or devices per account** (up to 5 at once), all receiving your private messages
+- **Landing page and login:** an animated landing page, an eye button to show or hide the password, and **Forgot password**. You get a one-time **recovery code** when you create an account (save it!). Forgot password = username + recovery code + new password; the old code is then used up and a new one is shown. Existing accounts get a code from the sidebar link "Recovery code" (it asks for your password first). Only a BCrypt hash of the code is stored, and wrong guesses are rate-limited and locked out like failed logins. There is no email, so **a lost code means a lost account**.
+- **Undo delete:** after you delete a message a toast offers **Undo** for about 55 seconds. The server keeps the text for 60 seconds only (`livechat.limits.undo-window-seconds`), then a background job erases it for good. Only the person who deleted it can undo it.
+- **Remove members:** channel admins can remove members from the Members dialog; the owner can never be removed. The removed person is told live. In a private channel they need a new invitation, in a public one they can join again.
 - **Unread counts and notifications:** each channel in the sidebar shows a red badge with the number of unread messages, the tab title shows the total, e.g. `(3) LiveChat`, and you can turn on browser pop-ups (button in the sidebar, only works while the page is open). The server only tells your page *that* someone posted (channel id and sender), never the message text. Unread state is stored per member (`room_member.last_read_message_id`, migration V6).
 - **Automatic clean-up:** messages older than **90 days** are deleted automatically (the newest 50 of every channel always stay; accounts and channels are never deleted). It runs one minute after startup and every 6 hours. Tune with `livechat.retention.*`. Deleted messages cannot be recovered.
 - Abuse protection: per-network limits on creating accounts (10 per hour) and logging in (60 attempts per 10 minutes); 5 wrong passwords lock that username *for that network* for 15 minutes, so a stranger cannot lock you out; wrong username and wrong password give the same error
@@ -190,6 +193,9 @@ Notes for free tiers: the service sleeps after about 15 minutes without traffic,
 - **Plain JavaScript front-end:** no build step, and user text is rendered with `textContent` so it cannot inject HTML.
 
 ## Known limitations
+
+- Resetting a password does not log out sessions that are already open; they end when their token expires (at most 2 hours).
+- A removed or departed member's browser is told to unsubscribe, but the simple in-memory message broker cannot force it; a modified client could keep receiving a private channel's live messages until it reconnects. History and sending are blocked on the server.
 
 - Browser notifications only work while the page is open (real background push would need a service worker and a push service).
 

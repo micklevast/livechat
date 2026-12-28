@@ -5,6 +5,7 @@ import com.vishal.livechat.dto.Dtos.CreateRoomRequest;
 import com.vishal.livechat.dto.Dtos.EditMessageRequest;
 import com.vishal.livechat.dto.Dtos.MemberResponse;
 import com.vishal.livechat.dto.Dtos.MessageResponse;
+import com.vishal.livechat.dto.Dtos.PresenceEvent;
 import com.vishal.livechat.dto.Dtos.RoleEvent;
 import com.vishal.livechat.dto.Dtos.RoomEvent;
 import com.vishal.livechat.dto.Dtos.RoomResponse;
@@ -177,6 +178,33 @@ public class RoomController {
         MessageResponse updated = messages.delete(id, messageId, requireUser(authorization));
         messaging.convertAndSend("/topic/room." + id + ".messages", updated);
         return updated;
+    }
+
+    /** Undo a delete (only by whoever deleted it, within the undo window). Everyone in the channel sees it come back. */
+    @PostMapping("/{id}/messages/{messageId}/restore")
+    public MessageResponse restoreMessage(@RequestHeader(value = "Authorization", required = false) String authorization,
+                                          @PathVariable Long id, @PathVariable Long messageId) {
+        MessageResponse restored = messages.restore(id, messageId, requireUser(authorization));
+        // Broadcast without receipt data (it goes to the whole channel).
+        messaging.convertAndSend("/topic/room." + id + ".messages", new MessageResponse(restored.id(), restored.roomId(),
+                restored.sender(), restored.text(), restored.sentAt(), null, List.of(), restored.edited(), false, null));
+        return restored;
+    }
+
+    /**
+     * An admin removes someone from the channel. The owner can never be removed. The person is told live;
+     * in a private channel they need a new invitation, in a public one they may join again.
+     */
+    @DeleteMapping("/{id}/members/{username}")
+    public List<MemberResponse> removeMember(@RequestHeader(value = "Authorization", required = false) String authorization,
+                                             @PathVariable Long id, @PathVariable String username) {
+        String actor = requireUser(authorization);
+        ChannelAdminService.RemovedMember removed = channelAdmin.removeMember(id, actor, username);
+        List<String> online = presence.removeUser(id, removed.username());
+        messaging.convertAndSend("/topic/room." + id + ".presence", new PresenceEvent("LEFT", id, removed.username(), online));
+        presence.onlineName(removed.username()).ifPresent(name -> messaging.convertAndSendToUser(name, "/queue/rooms",
+                new RoomEvent("REMOVED", id, removed.roomName(), actor)));
+        return channelAdmin.members(id, actor);
     }
 
     private void publishRole(Long roomId, MemberResponse member) {

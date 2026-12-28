@@ -39,6 +39,10 @@ public class ChatMessage {
     @Column(name = "deleted_by", length = 20)
     private String deletedBy;
 
+    /** The erased text, kept only during the undo window. Null once the deletion is final. */
+    @Column(name = "deleted_text", length = 500)
+    private String deletedText;
+
     protected ChatMessage() {
     }
 
@@ -90,8 +94,22 @@ public class ChatMessage {
         this.editedAt = when;
     }
 
-    /** Soft delete: the text is erased from the database, the row stays. */
+    /** True while the deleted text can still be brought back. */
+    public boolean canRestore() {
+        return deletedAt != null && deletedText != null;
+    }
+
+    /** Brings the message back (the caller checks who may and that the window has not passed). */
+    public void restore() {
+        this.text = deletedText;
+        this.deletedText = null;
+        this.deletedAt = null;
+        this.deletedBy = null;
+    }
+
+    /** Soft delete: the visible text is blanked and the row stays. The text is kept briefly so it can be undone. */
     public void markDeleted(String by, Instant when) {
+        this.deletedText = this.text;
         this.text = "";
         this.deletedAt = when;
         this.deletedBy = by;

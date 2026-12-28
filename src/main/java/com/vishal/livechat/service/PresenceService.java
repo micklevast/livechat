@@ -106,6 +106,18 @@ public class PresenceService {
         return onlineUsers(roomId).size();
     }
 
+    /** Takes every session of this user out of a room (they were removed from it). Returns who is still online there. */
+    public synchronized List<String> removeUser(Long roomId, String username) {
+        Map<String, String> members = roomMembers.get(roomId);
+        if (members != null) {
+            members.values().removeIf(name -> name.equalsIgnoreCase(username));
+            if (members.isEmpty()) {
+                roomMembers.remove(roomId);
+            }
+        }
+        return onlineUsers(roomId);
+    }
+
     /** Forgets everyone's presence in a room (used when the room is deleted). */
     public synchronized void clearRoom(Long roomId) {
         roomMembers.remove(roomId);

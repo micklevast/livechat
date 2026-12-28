@@ -3,7 +3,10 @@ package com.vishal.livechat.web;
 import com.vishal.livechat.domain.UserAccount;
 import com.vishal.livechat.dto.Dtos.LoginRequest;
 import com.vishal.livechat.dto.Dtos.LoginResponse;
+import com.vishal.livechat.dto.Dtos.PasswordConfirmRequest;
+import com.vishal.livechat.dto.Dtos.RecoveryCodeResponse;
 import com.vishal.livechat.dto.Dtos.RegisterRequest;
+import com.vishal.livechat.dto.Dtos.ResetPasswordRequest;
 import com.vishal.livechat.service.AccountService;
 import com.vishal.livechat.service.AuthThrottle;
 import com.vishal.livechat.service.ChatException;
@@ -50,7 +53,29 @@ public class AuthController {
         throttle.checkRegister(clientIp.resolve(http));
         UserAccount account = accounts.register(request.username(), request.password());
         rooms.ensureStarterMembership(account.getUsername());   // first-time users start in the default channel
-        return new LoginResponse(tokens.issue(account.getUsername()), account.getUsername());
+        String code = accounts.issueRecoveryCode(account.getUsername());   // shown to the person exactly once
+        return new LoginResponse(tokens.issue(account.getUsername()), account.getUsername(), code);
+    }
+
+    /** Forgot password: username + recovery code + new password. Returns the NEW recovery code. */
+    @PostMapping("/password/reset")
+    public RecoveryCodeResponse resetPassword(@Valid @RequestBody ResetPasswordRequest request, HttpServletRequest http) {
+        String ip = clientIp.resolve(http);
+        throttle.checkLogin(ip);
+        return new RecoveryCodeResponse(
+                accounts.resetPassword(request.username(), request.recoveryCode(), request.newPassword(), ip));
+    }
+
+    /** Logged in: confirm your password to get a fresh recovery code (old accounts have none). */
+    @PostMapping("/account/recovery-code")
+    public RecoveryCodeResponse newRecoveryCode(
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @Valid @RequestBody PasswordConfirmRequest request, HttpServletRequest http) {
+        String username = tokens.verify(TokenService.bearer(authorization))
+                .orElseThrow(() -> ChatException.unauthorized("Please log in again"));
+        String ip = clientIp.resolve(http);
+        throttle.checkLogin(ip);
+        return new RecoveryCodeResponse(accounts.reissueRecoveryCode(username, request.password(), ip));
     }
 
     @PostMapping("/login")

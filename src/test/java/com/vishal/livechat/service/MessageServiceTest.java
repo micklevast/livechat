@@ -45,7 +45,7 @@ class MessageServiceTest {
     void setUp() {
         ReflectionTestUtils.setField(room, "id", 1L);
         // maxLength 10, history default 2, history max 3, edit window 15 minutes
-        service = new MessageService(repository, receipts, rooms, permissions, new RateLimiter(100, 1_000), 10, 2, 3, 15);
+        service = new MessageService(repository, receipts, rooms, permissions, new RateLimiter(100, 1_000), new UndoBackupService(null, null, 60), 10, 2, 3, 15);
     }
 
     private static ChatMessage message(long id, String sender, String text) {
@@ -89,7 +89,7 @@ class MessageServiceTest {
     @Test
     void rateLimitIsEnforced() {
         MessageService strict = new MessageService(repository, receipts, rooms, permissions,
-                new RateLimiter(1, 60_000), 10, 2, 3, 15);
+                new RateLimiter(1, 60_000), new UndoBackupService(null, null, 60), 10, 2, 3, 15);
         when(repository.save(any(ChatMessage.class))).thenAnswer(inv -> inv.getArgument(0));
 
         strict.post(1L, "alice", "one");
@@ -291,5 +291,64 @@ class MessageServiceTest {
         when(receipts.findByMessageIdIn(List.of(5L))).thenReturn(List.of());
 
         assertThat(service.history(1L, null, "alice").get(0).status()).isEqualTo("SENT");
+    }
+
+    // ---- undo ----
+
+    @Test
+    void theDeleterCanUndoWithinTheWindowAndTheTextComesBack() {
+        ChatMessage mine = message(5, "alice", "secret plan");
+        when(rooms.requireAccessible(1L, "alice")).thenReturn(room);
+        when(repository.findByIdAndRoomId(5L, 1L)).thenReturn(Optional.of(mine));
+        service.delete(1L, 5L, "alice");
+        assertThat(mine.getText()).isEmpty();
+
+        MessageResponse restored = service.restore(1L, 5L, "alice");
+
+        assertThat(restored.deleted()).isFalse();
+        assertThat(restored.text()).isEqualTo("secret plan");
+        assertThat(mine.getDeletedBy()).isNull();
+    }
+
+    @Test
+    void anAdminWhoRemovedSomeoneElsesMessageCanUndoItButTheAuthorCannot() {
+        ChatMessage theirs = message(5, "alice", "spam");
+        when(rooms.requireAccessible(1L, "olivia")).thenReturn(room);
+        when(rooms.requireAccessible(1L, "alice")).thenReturn(room);
+        when(repository.findByIdAndRoomId(5L, 1L)).thenReturn(Optional.of(theirs));
+        when(permissions.isAdmin(room, "olivia")).thenReturn(true);
+        service.delete(1L, 5L, "olivia");
+
+        assertThatThrownBy(() -> service.restore(1L, 5L, "alice")).satisfies(e -> assertCode(e, "NOT_DELETER"));
+        assertThat(service.restore(1L, 5L, "olivia").text()).isEqualTo("spam");
+    }
+
+    @Test
+    void undoFailsAfterTheWindowHasPassed() {
+        ChatMessage old = message(5, "alice", "late");
+        old.markDeleted("alice", Instant.now().minusSeconds(61));
+        when(rooms.requireAccessible(1L, "alice")).thenReturn(room);
+        when(repository.findByIdAndRoomId(5L, 1L)).thenReturn(Optional.of(old));
+
+        assertThatThrownBy(() -> service.restore(1L, 5L, "alice")).satisfies(e -> assertCode(e, "UNDO_EXPIRED"));
+    }
+
+    @Test
+    void undoFailsOnceTheBackupCopyHasBeenErased() {
+        ChatMessage gone = message(5, "alice", "x");
+        gone.markDeleted("alice", Instant.now());
+        ReflectionTestUtils.setField(gone, "deletedText", null);   // what the clean-up job does
+        when(rooms.requireAccessible(1L, "alice")).thenReturn(room);
+        when(repository.findByIdAndRoomId(5L, 1L)).thenReturn(Optional.of(gone));
+
+        assertThatThrownBy(() -> service.restore(1L, 5L, "alice")).satisfies(e -> assertCode(e, "UNDO_EXPIRED"));
+    }
+
+    @Test
+    void aMessageThatWasNeverDeletedCannotBeRestored() {
+        when(rooms.requireAccessible(1L, "alice")).thenReturn(room);
+        when(repository.findByIdAndRoomId(5L, 1L)).thenReturn(Optional.of(message(5, "alice", "fine")));
+
+        assertThatThrownBy(() -> service.restore(1L, 5L, "alice")).satisfies(e -> assertCode(e, "UNDO_EXPIRED"));
     }
 }

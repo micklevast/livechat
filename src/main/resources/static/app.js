@@ -313,13 +313,49 @@
     });
   }
 
+  // After deleting, a message can be brought back for a short while (the server allows 60 s; the toast shows 55 s).
+  const UNDO_MS = 55 * 1000;
+
   async function removeMessage(entry) {
-    const own = same(entry.msg.sender, state.user);
-    if (!window.confirm(own ? 'Delete this message for everyone?' : `Delete ${entry.msg.sender}'s message for everyone?`)) return;
+    const roomId = state.room.id;
+    const messageId = entry.msg.id;
     try {
-      updateMessage(await api(`/api/rooms/${state.room.id}/messages/${entry.msg.id}`, { method: 'DELETE' }));
+      updateMessage(await api(`/api/rooms/${roomId}/messages/${messageId}`, { method: 'DELETE' }));
       showNotice('');
+      showUndoToast(roomId, messageId);
     } catch (err) { showNotice(err.message, false); }
+  }
+
+  function showUndoToast(roomId, messageId) {
+    const toast = document.createElement('div');
+    toast.className = 'toast';
+    const text = document.createElement('span');
+    text.textContent = 'Message deleted.';
+    const undo = document.createElement('button');
+    undo.type = 'button';
+    undo.textContent = 'Undo';
+    const bar = document.createElement('span');
+    bar.className = 'bar';
+    bar.style.animationDuration = UNDO_MS + 'ms';
+    toast.append(text, undo, bar);
+    $('toasts').appendChild(toast);
+    const timer = setTimeout(() => toast.remove(), UNDO_MS);
+    undo.addEventListener('click', async () => {
+      undo.disabled = true;
+      try {
+        const restored = await api(`/api/rooms/${roomId}/messages/${messageId}/restore`, { method: 'POST' });
+        clearTimeout(timer);
+        if (state.room && state.room.id === roomId) updateMessage(restored);
+        text.textContent = 'Message restored.';
+        undo.remove(); bar.remove();
+        setTimeout(() => toast.remove(), 2000);
+      } catch (err) {
+        text.textContent = err.message;
+        undo.remove(); bar.remove();
+        clearTimeout(timer);
+        setTimeout(() => toast.remove(), 4000);
+      }
+    });
   }
 
   /** An edit or deletion of a message that is already on screen (from the server, to everyone in the channel). */
@@ -374,7 +410,8 @@
     applyNav();
   }
 
-  els.menuBtn.addEventListener('click', () => setNav(!navOpen, true));
+  els.menuBtn.addEventListener('click', () => { setNav(!navOpen, true); if (navOpen) $('collapse-btn').focus(); });
+  $('collapse-btn').addEventListener('click', () => { setNav(false, true); els.menuBtn.focus(); });
   els.backdrop.addEventListener('click', () => setNav(false, false));
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && mobileMq.matches && navOpen && !els.membersDialog.open) setNav(false, false);
@@ -397,8 +434,125 @@
     els.loginSubmit.textContent = register ? 'Create account' : 'Log in';
     els.passwordRule.classList.toggle('hidden', !register);
     els.password.autocomplete = register ? 'new-password' : 'current-password';
+    $('auth-title').textContent = register ? 'Create your account' : 'Welcome back';
+    $('auth-sub').textContent = register
+      ? 'Takes ten seconds. No email needed.' : 'Log in to jump back into your channels.';
+    $('forgot-link').classList.toggle('hidden', register);
+    showResetForm(false);
     showError(els.loginError, '');
   }
+
+  // ---------- show/hide password (eye button) ----------
+  function wireEye(button) {
+    const input = button.parentElement.querySelector('input');
+    button.addEventListener('click', () => {
+      const show = input.type === 'password';
+      input.type = show ? 'text' : 'password';
+      button.setAttribute('aria-pressed', String(show));
+      const label = show ? 'Hide password' : 'Show password';
+      button.setAttribute('aria-label', label);
+      button.title = label;
+      button.querySelector('.eye-on').classList.toggle('hidden', show);
+      button.querySelector('.eye-off').classList.toggle('hidden', !show);
+      input.focus();
+    });
+  }
+  document.querySelectorAll('.eye').forEach(wireEye);
+
+  // ---------- forgot password (username + recovery code + new password) ----------
+  function showResetForm(show) {
+    $('reset-form').classList.toggle('hidden', !show);
+    els.loginForm.classList.toggle('hidden', show);
+    document.querySelector('#login-view .tabs').classList.toggle('hidden', show);
+    if (show) {
+      $('auth-title').textContent = 'Reset your password';
+      $('auth-sub').textContent = 'Use the recovery code you saved when you created your account.';
+      $('reset-username').value = els.username.value;
+      $('reset-username').focus();
+    } else if (!registerMode) {
+      $('auth-title').textContent = 'Welcome back';
+      $('auth-sub').textContent = 'Log in to jump back into your channels.';
+    }
+    showError(els.loginError, '');
+  }
+  $('forgot-link').addEventListener('click', () => showResetForm(true));
+  $('reset-back').addEventListener('click', () => showResetForm(false));
+  $('reset-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    showError(els.loginError, '');
+    const button = $('reset-submit');
+    button.disabled = true;
+    try {
+      const { recoveryCode } = await api('/api/password/reset', {
+        method: 'POST',
+        body: JSON.stringify({
+          username: $('reset-username').value.trim(),
+          recoveryCode: $('reset-code').value.trim(),
+          newPassword: $('reset-password').value,
+        }),
+      });
+      $('reset-password').value = '';
+      $('reset-code').value = '';
+      showRecoveryCode(recoveryCode, {
+        intro: 'Your password was changed. Your old recovery code is used up: save this NEW one. It is shown only once.',
+        onDone: () => { showResetForm(false); showError(els.loginError, ''); els.password.focus(); },
+      });
+    } catch (err) {
+      showError(els.loginError, err.message);
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  // ---------- recovery code dialog ----------
+  const codeDialog = $('code-dialog');
+  let codeDone = null;
+  function codeStage(stage) {
+    $('code-confirm').classList.toggle('hidden', stage !== 'confirm');
+    $('code-show').classList.toggle('hidden', stage !== 'show');
+    $('code-error').textContent = '';
+  }
+  /** Shows a recovery code once. The Continue button stays disabled until "I have saved it" is ticked. */
+  function showRecoveryCode(code, { intro, onDone } = {}) {
+    $('code-value').textContent = code;
+    $('code-intro').textContent = intro
+      || 'Save this code somewhere safe (a password manager or paper). It is the only way to reset your password if you forget it, and it is shown only once.';
+    $('code-saved').checked = false;
+    $('code-done').disabled = true;
+    $('code-copy').textContent = 'Copy';
+    codeDone = onDone || null;
+    codeStage('show');
+    if (!codeDialog.open) codeDialog.showModal();
+  }
+  $('code-saved').addEventListener('change', (e) => { $('code-done').disabled = !e.target.checked; });
+  $('code-copy').addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText($('code-value').textContent); $('code-copy').textContent = 'Copied'; }
+    catch (_) { $('code-copy').textContent = 'Select and copy it by hand'; }
+  });
+  codeDialog.addEventListener('cancel', (e) => { if (!$('code-show').classList.contains('hidden')) e.preventDefault(); });   // Esc must not skip saving the code
+  $('code-done').addEventListener('click', () => {
+    $('code-value').textContent = '';
+    codeDialog.close();
+    const next = codeDone; codeDone = null;
+    if (next) next();
+  });
+  $('code-cancel').addEventListener('click', () => { $('code-password').value = ''; codeDialog.close(); });
+  $('recovery-btn').addEventListener('click', () => {
+    $('code-password').value = '';
+    codeStage('confirm');
+    codeDialog.showModal();
+    $('code-password').focus();
+  });
+  $('code-confirm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      const { recoveryCode } = await api('/api/account/recovery-code', {
+        method: 'POST', body: JSON.stringify({ password: $('code-password').value }),
+      });
+      $('code-password').value = '';
+      showRecoveryCode(recoveryCode, { intro: 'This is your new recovery code. Any older code no longer works. It is shown only once.' });
+    } catch (err) { $('code-error').textContent = err.message; }
+  });
   els.tabLogin.addEventListener('click', () => setMode(false));
   els.tabRegister.addEventListener('click', () => setMode(true));
 
@@ -524,12 +678,17 @@
     showError(els.loginError, '');
     els.loginSubmit.disabled = true;
     try {
-      const { token, username } = await api(registerMode ? '/api/register' : '/api/login', {
+      const { token, username, recoveryCode } = await api(registerMode ? '/api/register' : '/api/login', {
         method: 'POST',
         body: JSON.stringify({ username: els.username.value.trim(), password: els.password.value }),
       });
       els.password.value = '';   // do not keep the password in the page
-      startSession(token, username);
+      if (recoveryCode) {
+        // New account: make sure the person sees the recovery code before the chat opens.
+        showRecoveryCode(recoveryCode, { onDone: () => startSession(token, username) });
+      } else {
+        startSession(token, username);
+      }
     } catch (err) {
       showError(els.loginError, err.message);
     } finally {
@@ -615,6 +774,14 @@
         clearRoomUi();
         showNotice(`"${ev.name}" was deleted by ${ev.by}`, false);
       }
+      loadRooms();
+      return;
+    }
+    if (ev.type === 'REMOVED') {
+      if (state.room && state.room.id === ev.roomId) {
+        clearRoomUi();
+      }
+      showNotice(`You were removed from "${ev.name}" by ${ev.by}`, false);
       loadRooms();
       return;
     }
@@ -934,10 +1101,27 @@
         btn.className = 'ghost';
         btn.textContent = m.role === 'ADMIN' ? 'Remove admin' : 'Make admin';
         btn.addEventListener('click', () => changeRole(m.username, m.role !== 'ADMIN'));
-        li.append(btn);
+        const kick = document.createElement('button');
+        kick.type = 'button';
+        kick.className = 'danger-btn';
+        kick.textContent = 'Remove';
+        kick.title = `Remove ${m.username} from this channel`;
+        kick.addEventListener('click', () => removeMember(m.username));
+        li.append(btn, kick);
       }
       els.membersList.appendChild(li);
     });
+  }
+
+  async function removeMember(username) {
+    const where = state.room.visibility === 'PRIVATE' ? 'They will need a new invitation to come back.' : 'They can join again later.';
+    if (!window.confirm(`Remove ${username} from this channel? ${where}`)) return;
+    showError(els.membersNote, '');
+    try {
+      await api(`/api/rooms/${state.room.id}/members/${encodeURIComponent(username)}`, { method: 'DELETE' });
+      await renderMembers();
+      refreshRoomInfo();
+    } catch (err) { showError(els.membersNote, err.message); }
   }
 
   async function changeRole(username, makeAdmin) {

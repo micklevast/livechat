@@ -175,4 +175,73 @@ class AccountServiceTest {
 
         assertThatThrownBy(() -> service.authenticate("alice", "a".repeat(100))).satisfies(e -> assertCode(e, "INVALID_CREDENTIALS"));
     }
+
+    // ---- recovery codes and password reset ----
+
+    private String issueFor(UserAccount account) {
+        when(accounts.findByUsernameLower(account.getUsernameLower())).thenReturn(Optional.of(account));
+        return service.issueRecoveryCode(account.getUsername());
+    }
+
+    @Test
+    void aRecoveryCodeHasTheExpectedShapeAndOnlyItsHashIsStored() {
+        UserAccount alice = storedAccount("Alice");
+        String code = issueFor(alice);
+
+        assertThat(code).matches("[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}");
+        assertThat(alice.getRecoveryHash()).startsWith("$2").doesNotContain(code.replace("-", ""));
+    }
+
+    @Test
+    void resetWithTheRightCodeChangesThePasswordAndIssuesANewCode() {
+        UserAccount alice = storedAccount("Alice");
+        String code = issueFor(alice);
+
+        String fresh = service.resetPassword("alice", code.toLowerCase().replace("-", " "), "brand-new-pass-9", "1.1.1.1");
+
+        assertThat(encoder.matches("brand-new-pass-9", alice.getPasswordHash())).isTrue();
+        assertThat(encoder.matches(PASSWORD, alice.getPasswordHash())).isFalse();
+        assertThat(fresh).isNotEqualTo(code);
+        assertThatThrownBy(() -> service.resetPassword("alice", code, "another-pass-99", "1.1.1.1"))
+                .satisfies(e -> assertCode(e, "RESET_FAILED"));   // the old code is used up
+    }
+
+    @Test
+    void aWrongCodeAnUnknownUserAndAMissingCodeAllGiveTheSameError() {
+        UserAccount alice = storedAccount("Alice");
+        issueFor(alice);
+        UserAccount noCode = storedAccount("Bob");
+        when(accounts.findByUsernameLower("bob")).thenReturn(Optional.of(noCode));
+        when(accounts.findByUsernameLower("nobody")).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> service.resetPassword("alice", "AAAA-AAAA-AAAA", "brand-new-pass-9", "ip"))
+                .satisfies(e -> assertCode(e, "RESET_FAILED"));
+        assertThatThrownBy(() -> service.resetPassword("bob", "AAAA-AAAA-AAAA", "brand-new-pass-9", "ip"))
+                .satisfies(e -> assertCode(e, "RESET_FAILED"));
+        assertThatThrownBy(() -> service.resetPassword("nobody", "AAAA-AAAA-AAAA", "brand-new-pass-9", "ip"))
+                .satisfies(e -> assertCode(e, "RESET_FAILED"));
+        assertThat(encoder.matches(PASSWORD, alice.getPasswordHash())).isTrue();   // untouched
+    }
+
+    @Test
+    void guessingRecoveryCodesIsLockedOutEvenForTheRightCode() {
+        UserAccount alice = storedAccount("Alice");
+        String code = issueFor(alice);
+        for (int i = 0; i < 3; i++) {   // the test service allows 3 failures
+            assertThatThrownBy(() -> service.resetPassword("alice", "AAAA-AAAA-AAAA", "brand-new-pass-9", "ip"))
+                    .satisfies(e -> assertCode(e, "RESET_FAILED"));
+        }
+        assertThatThrownBy(() -> service.resetPassword("alice", code, "brand-new-pass-9", "ip"))
+                .satisfies(e -> assertCode(e, "RATE_LIMITED"));
+    }
+
+    @Test
+    void aNewRecoveryCodeNeedsTheCurrentPassword() {
+        UserAccount alice = storedAccount("Alice");
+        when(accounts.findByUsernameLower("alice")).thenReturn(Optional.of(alice));
+
+        assertThat(service.reissueRecoveryCode("Alice", PASSWORD, "ip")).isNotBlank();
+        assertThatThrownBy(() -> service.reissueRecoveryCode("Alice", "wrong-password", "ip"))
+                .satisfies(e -> assertCode(e, "INVALID_CREDENTIALS"));
+    }
 }

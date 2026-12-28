@@ -161,3 +161,12 @@ Registration is the same path with `AccountService.register`: reserved-name chec
 **Clean-up (.NET view: a `BackgroundService` with a timer).** `RetentionService` is annotated `@Scheduled`; `@EnableScheduling` on the application class switches scheduling on. It deletes messages (and their receipts) older than `livechat.retention.days` but never the newest `keep-newest-per-room` of a channel, in batches of `batch-size`, each batch in its own transaction (`TransactionTemplate`). It runs 1 minute after start and then every 6 hours because the free host sleeps.
 
 **Cold start.** Render's free service sleeps after 15 idle minutes. If the socket drops and does not come back within 10 seconds, `client.onWebSocketClose` in `app.js` switches the badge to "waking up..." and shows an explanation; the STOMP client keeps retrying and the badge turns green by itself.
+
+
+## Recovery codes, undo delete and removing members
+
+**Recovery code (.NET view: like an ASP.NET Identity recovery code, but we built it).** `AccountService.issueRecoveryCode` makes 12 random characters with `SecureRandom` (an alphabet without confusing characters), stores only `BCrypt(code)` in `user_account.recovery_hash` (migration V7) and returns the plain code once. `resetPassword` checks the code, sets a new password hash and issues a new code. A wrong username, a wrong code and an account without a code all give the same `RESET_FAILED` error and cost one BCrypt comparison, and failures are counted like failed logins (`failedResets`). `reissueRecoveryCode` needs the current password, so a stolen login token alone cannot take over an account.
+
+**Undo delete.** `ChatMessage.markDeleted` now copies the text to `deleted_text` before blanking `body`. `MessageService.restore` checks: the message is deleted, the copy still exists, the window (60 s) has not passed and the caller is the person who deleted it. `UndoBackupService` is a `@Scheduled` job (every 15 s, only while a deletion happened recently) that sets `deleted_text` to null for deletions older than the window, which makes them permanent. The page shows a toast with an Undo button (`showUndoToast` in `app.js`).
+
+**Remove member.** `ChannelAdminService.removeMember` (admins only; the owner and yourself are refused) deletes the `room_member` row. `RoomController.removeMember` then takes the person out of live presence, publishes a LEFT event and sends them a `REMOVED` event on `/user/queue/rooms`, which the page turns into a notice and a refreshed channel list.

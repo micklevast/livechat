@@ -26,6 +26,8 @@ class RetentionAndUnreadTest {
     @Autowired RoomService roomService;
     @Autowired RoomRepository rooms;
     @Autowired MessageRepository messages;
+    @Autowired MessageService messageService;
+    @Autowired UndoBackupService undoBackups;
 
     private Room newRoom(String name) {
         return rooms.save(new Room(name + System.nanoTime(), "alice", RoomVisibility.PUBLIC));
@@ -96,5 +98,22 @@ class RetentionAndUnreadTest {
     private int unreadFor(String user, Room room) {
         return roomService.listVisible(user).stream()
                 .filter(r -> r.id().equals(room.getId())).map(RoomResponse::unread).findFirst().orElseThrow();
+    }
+
+    @Test
+    void theCleanupJobMakesDeletionsFinalAfterTheUndoWindow() {
+        Room room = newRoom("undo");
+        Long id = messageService.post(room.getId(), "alice", "to be deleted").id();
+        messageService.delete(room.getId(), id, "alice");
+
+        undoBackups.sweep(Instant.now());                       // inside the window: the copy is kept
+        assertThat(messageService.restore(room.getId(), id, "alice").text()).isEqualTo("to be deleted");
+
+        messageService.delete(room.getId(), id, "alice");
+        int erased = undoBackups.sweep(Instant.now().plusSeconds(120));   // after the window: erased for good
+        assertThat(erased).isGreaterThanOrEqualTo(1);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> messageService.restore(room.getId(), id, "alice"))
+                .isInstanceOf(ChatException.class);
+        assertThat(messages.findById(id).orElseThrow().getText()).isEmpty();
     }
 }

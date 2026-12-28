@@ -257,4 +257,56 @@ class ChannelAdminServiceTest {
 
         assertThat(service.deleteChannel(8L, "olivia", "secret").privateChannel()).isTrue();
     }
+
+    // ---- removing a member ----
+
+    @Test
+    void anAdminCanRemoveAMember() {
+        RoomMember peter = new RoomMember(7L, "peter");
+        when(rooms.requireAccessible(7L, "olivia")).thenReturn(club);
+        when(members.findByRoomIdAndUsername(7L, "peter")).thenReturn(Optional.of(peter));
+        when(accounts.findByUsernameLower("peter")).thenReturn(Optional.empty());
+
+        ChannelAdminService.RemovedMember removed = service.removeMember(7L, "olivia", "Peter");
+
+        assertThat(removed.username()).isEqualTo("peter");
+        assertThat(removed.roomName()).isEqualTo("club");
+        verify(members).delete(peter);
+    }
+
+    @Test
+    void theOwnerCanNeverBeRemovedNotEvenByAnotherAdmin() {
+        when(rooms.requireAccessible(7L, "quinn")).thenReturn(club);
+        givenAdmin("quinn");
+        when(members.findByRoomIdAndUsername(7L, "olivia")).thenReturn(Optional.of(RoomMember.admin(7L, "olivia")));
+
+        assertThatThrownBy(() -> service.removeMember(7L, "quinn", "Olivia")).satisfies(e -> assertCode(e, "OWNER_PROTECTED"));
+        verify(members, never()).delete(any(RoomMember.class));
+    }
+
+    @Test
+    void aPlainMemberCannotRemoveAnyone() {
+        when(rooms.requireAccessible(7L, "peter")).thenReturn(club);
+        givenPlainMember("peter");
+
+        assertThatThrownBy(() -> service.removeMember(7L, "peter", "quinn")).satisfies(e -> assertCode(e, "NOT_ADMIN"));
+        verify(members, never()).delete(any(RoomMember.class));
+    }
+
+    @Test
+    void anAdminCannotRemoveThemselves() {
+        RoomMember quinn = RoomMember.admin(7L, "quinn");
+        when(rooms.requireAccessible(7L, "quinn")).thenReturn(club);
+        givenAdmin("quinn");
+        when(members.findByRoomIdAndUsername(7L, "quinn")).thenReturn(Optional.of(quinn));
+
+        assertThatThrownBy(() -> service.removeMember(7L, "quinn", "quinn")).satisfies(e -> assertCode(e, "CANNOT_REMOVE_SELF"));
+    }
+
+    @Test
+    void removingSomeoneWhoNeverJoinedIsNotFound() {
+        when(rooms.requireAccessible(7L, "olivia")).thenReturn(club);
+
+        assertThatThrownBy(() -> service.removeMember(7L, "olivia", "ghost")).satisfies(e -> assertCode(e, "NOT_A_MEMBER"));
+    }
 }
