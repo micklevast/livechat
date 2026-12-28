@@ -433,6 +433,9 @@
     els.tabRegister.classList.toggle('active', register);
     els.loginSubmit.textContent = register ? 'Create account' : 'Log in';
     els.passwordRule.classList.toggle('hidden', !register);
+    $('username-rule').classList.toggle('hidden', !register);
+    els.tabLogin.setAttribute('aria-selected', String(!register));
+    els.tabRegister.setAttribute('aria-selected', String(register));
     els.password.autocomplete = register ? 'new-password' : 'current-password';
     $('auth-title').textContent = register ? 'Create your account' : 'Welcome back';
     $('auth-sub').textContent = register
@@ -440,6 +443,7 @@
     $('forgot-link').classList.toggle('hidden', register);
     showResetForm(false);
     showError(els.loginError, '');
+    els.username.focus();
   }
 
   // ---------- show/hide password (eye button) ----------
