@@ -873,7 +873,19 @@
       empty.textContent = 'No channels yet. Browse or create one.';
       els.rooms.appendChild(empty);
     }
-    rooms.forEach((room) => {
+    // Two groups, each with its own heading: public channels, then private ones (hidden when empty).
+    const groups = [
+      { title: 'Public channels', items: rooms.filter((r) => r.visibility !== 'PRIVATE') },
+      { title: 'Private channels', items: rooms.filter((r) => r.visibility === 'PRIVATE') },
+    ];
+    groups.filter((g) => g.items.length > 0).forEach((group) => {
+      const heading = document.createElement('li');
+      heading.className = 'group-title';
+      heading.textContent = `${group.title} (${group.items.length})`;
+      els.rooms.appendChild(heading);
+      group.items.forEach(renderRoomItem);
+    });
+    function renderRoomItem(room) {
       const li = document.createElement('li');
       li.dataset.roomId = room.id;
       li.dataset.roomName = roomLabel(room);
@@ -890,7 +902,7 @@
       paintBadge(li, state.unread.get(room.id));
       li.addEventListener('click', () => enterRoom(room));
       els.rooms.appendChild(li);
-    });
+    }
     renderBrowse(allRooms);
     updateTitle();
     // Keep the open channel's permissions current (you may have just been promoted or demoted).

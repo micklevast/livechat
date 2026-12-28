@@ -327,3 +327,9 @@ dialog::backdrop { background: rgba(0, 0, 0, .6); }
 .account-menu button:hover, .account-menu button:focus-visible { background: #2b3a6b; }
 .account-menu .logout { color: #ff8b8b; border-top: 1px solid #2a3350; border-radius: 0 0 7px 7px; margin-top: 4px; }
 .account-menu .logout:hover { background: rgba(255, 90, 90, .15); }
+
+/* ---------- channel groups in the sidebar ---------- */
+#rooms li.group-title { cursor: default; padding: 10px 8px 4px; font-size: 11px; font-weight: 700; letter-spacing: .08em;
+  text-transform: uppercase; color: #6f7894; background: transparent; }
+#rooms li.group-title:hover { background: transparent; }
+#rooms li.group-title:first-child { padding-top: 2px; }
