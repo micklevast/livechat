@@ -85,6 +85,10 @@ class LiveChatIntegrationTest {
 
     // ---------- helpers ----------
 
+    private String get(String path, String token) throws Exception {
+        return getResponse(path, token).body();
+    }
+
     private String get(String path) throws Exception {
         return http.send(HttpRequest.newBuilder(URI.create("http://localhost:" + port + path)).build(),
                 HttpResponse.BodyHandlers.ofString()).body();
@@ -885,5 +889,60 @@ class LiveChatIntegrationTest {
     @Test
     void healthEndpointIsUp() throws Exception {
         assertThat(get("/actuator/health")).contains("UP");
+    }
+
+    // ---- site-admin password reset, change password, invite suggestions ----
+
+    @Test
+    void siteAdminCanGiveALockedOutUserATemporaryPasswordAndOthersCannot() throws Exception {
+        login("lockedout1");
+        String boss = login("siteboss");
+        HttpResponse<String> denied = post("/api/admin/reset-password", "{\"username\":\"lockedout1\"}", login("randomperson1"));
+        assertThat(denied.statusCode()).isEqualTo(403);
+
+        HttpResponse<String> ok = post("/api/admin/reset-password", "{\"username\":\"lockedout1\"}", boss);
+        assertThat(ok.statusCode()).isEqualTo(200);
+        Matcher m = Pattern.compile("\"temporaryPassword\":\"([^\"]+)\"").matcher(ok.body());
+        assertThat(m.find()).isTrue();
+        String temp = m.group(1);
+
+        assertThat(post("/api/login", credentials("lockedout1", PASSWORD), null).statusCode()).isEqualTo(401);   // old one is gone
+        HttpResponse<String> in = post("/api/login", credentials("lockedout1", temp), null);
+        assertThat(in.statusCode()).isEqualTo(200);
+
+        // ...and the person can then choose their own password
+        Matcher t = Pattern.compile("\"token\":\"([^\"]+)\"").matcher(in.body());
+        assertThat(t.find()).isTrue();
+        HttpResponse<String> changed = post("/api/account/password",
+                "{\"currentPassword\":\"" + temp + "\",\"newPassword\":\"my-own-new-pass-7\"}", t.group(1));
+        assertThat(changed.statusCode()).isEqualTo(204);
+        assertThat(post("/api/login", credentials("lockedout1", "my-own-new-pass-7"), null).statusCode()).isEqualTo(200);
+    }
+
+    @Test
+    void siteAdminsAreNotResettableAndMeReportsTheRole() throws Exception {
+        String boss = login("siteboss");
+        assertThat(post("/api/admin/reset-password", "{\"username\":\"siteboss\"}", boss).statusCode()).isEqualTo(403);
+        assertThat(get("/api/me", boss)).contains("\"siteAdmin\":true");
+        assertThat(get("/api/me", login("plainuser1"))).contains("\"siteAdmin\":false");
+    }
+
+    @Test
+    void inviteSuggestionsAreForChannelAdminsAndSkipPeopleAlreadyInside() throws Exception {
+        String owner = login("suggowner");
+        login("suggalpha");
+        login("suggbeta");
+        HttpResponse<String> created = post("/api/rooms", "{\"name\":\"suggroom\",\"visibility\":\"PRIVATE\"}", owner);
+        Matcher id = Pattern.compile("\"id\":(\\d+)").matcher(created.body());
+        assertThat(id.find()).isTrue();
+        String room = id.group(1);
+
+        String found = get("/api/rooms/" + room + "/user-suggestions?q=sugg", owner);
+        assertThat(found).contains("suggalpha", "suggbeta").doesNotContain("suggowner");   // yourself is skipped
+
+        post("/api/rooms/" + room + "/members", "{\"username\":\"suggalpha\"}", owner);
+        assertThat(get("/api/rooms/" + room + "/user-suggestions?q=sugg", owner)).doesNotContain("suggalpha").contains("suggbeta");
+        assertThat(get("/api/rooms/" + room + "/user-suggestions?q=zzzz", owner)).isEqualTo("[]");
+        assertThat(getResponse("/api/rooms/" + room + "/user-suggestions?q=sugg", login("suggbeta")).statusCode()).isEqualTo(404);   // a private channel hides itself from outsiders
     }
 }

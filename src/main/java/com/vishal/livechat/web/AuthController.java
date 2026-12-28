@@ -3,18 +3,24 @@ package com.vishal.livechat.web;
 import com.vishal.livechat.domain.UserAccount;
 import com.vishal.livechat.dto.Dtos.LoginRequest;
 import com.vishal.livechat.dto.Dtos.LoginResponse;
+import com.vishal.livechat.dto.Dtos.AdminResetRequest;
+import com.vishal.livechat.dto.Dtos.ChangePasswordRequest;
+import com.vishal.livechat.dto.Dtos.MeResponse;
 import com.vishal.livechat.dto.Dtos.PasswordConfirmRequest;
 import com.vishal.livechat.dto.Dtos.RecoveryCodeResponse;
 import com.vishal.livechat.dto.Dtos.RegisterRequest;
 import com.vishal.livechat.dto.Dtos.ResetPasswordRequest;
+import com.vishal.livechat.dto.Dtos.TempPasswordResponse;
 import com.vishal.livechat.service.AccountService;
 import com.vishal.livechat.service.AuthThrottle;
 import com.vishal.livechat.service.ChatException;
+import com.vishal.livechat.service.RoomPermissions;
 import com.vishal.livechat.service.RoomService;
 import com.vishal.livechat.service.TokenService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
@@ -36,14 +42,16 @@ public class AuthController {
     private final RoomService rooms;
     private final AuthThrottle throttle;
     private final ClientIpResolver clientIp;
+    private final RoomPermissions permissions;
 
     public AuthController(AccountService accounts, TokenService tokens, RoomService rooms,
-                          AuthThrottle throttle, ClientIpResolver clientIp) {
+                          AuthThrottle throttle, ClientIpResolver clientIp, RoomPermissions permissions) {
         this.accounts = accounts;
         this.tokens = tokens;
         this.rooms = rooms;
         this.throttle = throttle;
         this.clientIp = clientIp;
+        this.permissions = permissions;
     }
 
     /** Creates the account and logs the person in. */
@@ -85,6 +93,44 @@ public class AuthController {
         UserAccount account = accounts.authenticate(request.username(), request.password(), ip);
         rooms.ensureStarterMembership(account.getUsername());
         return new LoginResponse(tokens.issue(account.getUsername()), account.getUsername());
+    }
+
+    private String requireUser(String authorization) {
+        return tokens.verify(TokenService.bearer(authorization))
+                .orElseThrow(() -> ChatException.unauthorized("Please log in again"));
+    }
+
+    /** Who am I (the page shows the site-admin tools only to site admins; the server checks again on use). */
+    @GetMapping("/me")
+    public MeResponse me(@RequestHeader(value = "Authorization", required = false) String authorization) {
+        String username = requireUser(authorization);
+        return new MeResponse(username, permissions.isSiteAdmin(username));
+    }
+
+    /** Change your own password (needs the current one). */
+    @PostMapping("/account/password")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void changePassword(@RequestHeader(value = "Authorization", required = false) String authorization,
+                               @Valid @RequestBody ChangePasswordRequest request, HttpServletRequest http) {
+        String username = requireUser(authorization);
+        String ip = clientIp.resolve(http);
+        throttle.checkLogin(ip);
+        accounts.changePassword(username, request.currentPassword(), request.newPassword(), ip);
+    }
+
+    /** Site admins only: give someone who is locked out a temporary password. Shown once to the admin. */
+    @PostMapping("/admin/reset-password")
+    public TempPasswordResponse adminReset(@RequestHeader(value = "Authorization", required = false) String authorization,
+                                           @Valid @RequestBody AdminResetRequest request, HttpServletRequest http) {
+        String admin = requireUser(authorization);
+        if (!permissions.isSiteAdmin(admin)) {
+            throw ChatException.forbidden("NOT_SITE_ADMIN", "Only site admins can do that");
+        }
+        throttle.checkLogin(clientIp.resolve(http));
+        String temp = accounts.adminResetPassword(request.username(), permissions::isSiteAdmin);
+        org.slf4j.LoggerFactory.getLogger(AuthController.class)
+                .info("Site admin {} reset the password of {}", admin, request.username());   // never log the password itself
+        return new TempPasswordResponse(temp);
     }
 
     /**

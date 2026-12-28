@@ -11,6 +11,7 @@ import com.vishal.livechat.repo.MessageReceiptRepository;
 import com.vishal.livechat.repo.MessageRepository;
 import com.vishal.livechat.repo.RoomRepository;
 import com.vishal.livechat.service.RoomPermissions.Role;
+import org.springframework.data.domain.PageRequest;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
@@ -67,6 +68,25 @@ public class ChannelAdminService {
                         permissions.roleFor(room, row.getUsername(), row).name()))
                 .sorted(Comparator.comparingInt((MemberResponse m) -> Role.valueOf(m.role()).ordinal())
                         .thenComparing(m -> m.username().toLowerCase(Locale.ROOT)))
+                .toList();
+    }
+
+    /**
+     * Name suggestions for the invite box: registered users whose name starts with what was typed, minus the
+     * people already in the channel and yourself. Only channel admins may ask, so strangers cannot browse the user list.
+     */
+    @Transactional(readOnly = true)
+    public List<String> suggestUsers(Long roomId, String actor, String typed) {
+        requireAdmin(roomId, actor);
+        String prefix = typed == null ? "" : typed.trim().toLowerCase(Locale.ROOT);
+        if (prefix.isEmpty()) {
+            return List.of();
+        }
+        java.util.Set<String> inside = members.findUsernamesByRoomId(roomId).stream().collect(Collectors.toSet());
+        return accounts.findByUsernameLowerStartingWithOrderByUsernameLowerAsc(prefix, PageRequest.of(0, 30)).stream()
+                .filter(a -> !inside.contains(a.getUsernameLower()) && !a.getUsernameLower().equals(actor.toLowerCase(Locale.ROOT)))
+                .map(UserAccount::getUsername)
+                .limit(8)
                 .toList();
     }
 

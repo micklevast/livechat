@@ -165,6 +165,40 @@ public class AccountService {
         return issueRecoveryCode(username);
     }
 
+    // ---- password changes ----
+
+    /** Replaces your password after checking the current one (same limits and errors as logging in). */
+    @Transactional
+    public void changePassword(String username, String currentPassword, String newPassword, String clientIp) {
+        if (tooLong(newPassword)) {
+            throw ChatException.badRequest("PASSWORD_TOO_LONG", "Password must be at most 72 bytes");
+        }
+        UserAccount account = authenticate(username, currentPassword, clientIp);
+        account.setPasswordHash(encoder.encode(newPassword));
+        accounts.save(account);
+    }
+
+    /**
+     * Site-admin tool for someone locked out (for example an account created before recovery codes existed).
+     * Sets a random temporary password and returns it once. The caller must already have been checked as a
+     * site admin; here we only refuse to touch another site admin's account.
+     */
+    @Transactional
+    public String adminResetPassword(String targetUsername, java.util.function.Predicate<String> isSiteAdmin) {
+        UserAccount account = accounts.findByUsernameLower(lower(targetUsername))
+                .orElseThrow(() -> ChatException.notFound("USER_NOT_FOUND", "No registered user named '" + targetUsername + "'"));
+        if (isSiteAdmin.test(account.getUsername())) {
+            throw ChatException.forbidden("ADMIN_PROTECTED", "Site admins cannot reset each other's passwords");
+        }
+        StringBuilder temp = new StringBuilder();
+        for (int i = 0; i < CODE_LENGTH; i++) {
+            temp.append(CODE_ALPHABET.charAt(random.nextInt(CODE_ALPHABET.length())));
+        }
+        account.setPasswordHash(encoder.encode(temp.toString()));
+        accounts.save(account);
+        return temp.toString();
+    }
+
     @Transactional(readOnly = true)
     public boolean exists(String username) {
         return accounts.existsByUsernameLower(lower(username));

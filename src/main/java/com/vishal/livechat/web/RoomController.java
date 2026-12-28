@@ -118,6 +118,13 @@ public class RoomController {
         return channelAdmin.members(id, requireUser(authorization));
     }
 
+    /** Suggestions for the invite box (channel admins only): names that start with the typed text. */
+    @GetMapping("/{id}/user-suggestions")
+    public List<String> userSuggestions(@RequestHeader(value = "Authorization", required = false) String authorization,
+                                        @PathVariable Long id, @RequestParam(name = "q", defaultValue = "") String q) {
+        return channelAdmin.suggestUsers(id, requireUser(authorization), q.length() > 20 ? q.substring(0, 20) : q);
+    }
+
     /** An admin invites a registered user to a private channel. The invitee's room list updates live if they are online. */
     @PostMapping("/{id}/members")
     public List<MemberResponse> addMember(@RequestHeader(value = "Authorization", required = false) String authorization,

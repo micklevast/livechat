@@ -17,6 +17,13 @@ spring:
       ddl-auto: validate         # Flyway owns the schema; Hibernate only checks it matches
   flyway:
     enabled: true
+  web:
+    resources:
+      cache:
+        # Browsers must re-check page, script and style files on every load (cheap: they answer 304 if
+        # unchanged), so a new deploy is never shown with stale old files.
+        cachecontrol:
+          no-cache: true
 
 management:
   endpoints:

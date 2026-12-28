@@ -55,6 +55,24 @@ public final class Dtos {
             @NotBlank @Size(min = 8, max = 72, message = "must be 8 to 72 characters") String newPassword) {
     }
 
+    /** A site admin asks for a temporary password for someone who cannot log in. */
+    public record AdminResetRequest(
+            @NotBlank @Pattern(regexp = USERNAME_REGEX, message = "2-20 letters, digits or _") String username) {
+    }
+
+    /** Shown once to the admin, who passes it on; the person should change it right after logging in. */
+    public record TempPasswordResponse(String temporaryPassword) {
+    }
+
+    public record ChangePasswordRequest(
+            @NotBlank @Size(max = 72) String currentPassword,
+            @NotBlank @Size(min = 8, max = 72, message = "must be 8 to 72 characters") String newPassword) {
+    }
+
+    /** Who am I, and may I use the site-admin tools. */
+    public record MeResponse(String username, boolean siteAdmin) {
+    }
+
     /** A new recovery code is issued after a reset or on request; shown once. */
     public record RecoveryCodeResponse(String recoveryCode) {
     }

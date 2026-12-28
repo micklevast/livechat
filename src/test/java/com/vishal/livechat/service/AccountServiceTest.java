@@ -244,4 +244,41 @@ class AccountServiceTest {
         assertThatThrownBy(() -> service.reissueRecoveryCode("Alice", "wrong-password", "ip"))
                 .satisfies(e -> assertCode(e, "INVALID_CREDENTIALS"));
     }
+
+    // ---- change password and admin reset ----
+
+    @Test
+    void changingYourPasswordNeedsTheCurrentOne() {
+        UserAccount alice = storedAccount("Alice");
+        when(accounts.findByUsernameLower("alice")).thenReturn(Optional.of(alice));
+
+        service.changePassword("Alice", PASSWORD, "a-brand-new-pass-1", "ip");
+
+        assertThat(encoder.matches("a-brand-new-pass-1", alice.getPasswordHash())).isTrue();
+        assertThatThrownBy(() -> service.changePassword("Alice", "wrong-current-1", "another-new-pass-1", "ip"))
+                .satisfies(e -> assertCode(e, "INVALID_CREDENTIALS"));
+    }
+
+    @Test
+    void anAdminResetGivesARandomTemporaryPasswordThatWorks() {
+        UserAccount bob = storedAccount("Bob");
+        when(accounts.findByUsernameLower("bob")).thenReturn(Optional.of(bob));
+
+        String temp = service.adminResetPassword("Bob", name -> false);
+
+        assertThat(temp).hasSize(12);
+        assertThat(encoder.matches(temp, bob.getPasswordHash())).isTrue();
+        assertThat(encoder.matches(PASSWORD, bob.getPasswordHash())).isFalse();
+    }
+
+    @Test
+    void anAdminCannotResetAnotherSiteAdminOrAnUnknownUser() {
+        UserAccount boss = storedAccount("Boss");
+        when(accounts.findByUsernameLower("boss")).thenReturn(Optional.of(boss));
+        when(accounts.findByUsernameLower("nobody")).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> service.adminResetPassword("Boss", name -> true)).satisfies(e -> assertCode(e, "ADMIN_PROTECTED"));
+        assertThatThrownBy(() -> service.adminResetPassword("nobody", name -> false)).satisfies(e -> assertCode(e, "USER_NOT_FOUND"));
+        assertThat(encoder.matches(PASSWORD, boss.getPasswordHash())).isTrue();   // untouched
+    }
 }

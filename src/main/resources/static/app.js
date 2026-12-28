@@ -597,6 +597,46 @@
     }
   });
 
+  // ---------- change password, and the site-admin reset tool ----------
+  const pwDialog = $('pw-dialog');
+  const adminDialog = $('admin-dialog');
+  $('change-pw-btn').addEventListener('click', () => { $('pw-form').reset(); $('pw-msg').textContent = ''; pwDialog.showModal(); });
+  $('pw-cancel').addEventListener('click', () => { $('pw-form').reset(); pwDialog.close(); });
+  $('pw-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      await api('/api/account/password', { method: 'POST',
+        body: JSON.stringify({ currentPassword: $('pw-current').value, newPassword: $('pw-new').value }) });
+      $('pw-form').reset();
+      pwDialog.close();
+      showNotice('Password changed.', true);
+    } catch (err) { $('pw-msg').textContent = err.message; }
+  });
+  $('admin-reset-btn').addEventListener('click', () => {
+    $('admin-form').reset(); $('admin-msg').textContent = '';
+    $('admin-result').classList.add('hidden'); $('admin-temp').textContent = '';
+    adminDialog.showModal();
+  });
+  $('admin-cancel').addEventListener('click', () => { $('admin-temp').textContent = ''; adminDialog.close(); });
+  $('admin-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    $('admin-msg').textContent = '';
+    $('admin-result').classList.add('hidden'); $('admin-temp').textContent = '';
+    try {
+      const { temporaryPassword } = await api('/api/admin/reset-password', { method: 'POST',
+        body: JSON.stringify({ username: $('admin-user').value.trim() }) });
+      $('admin-temp').textContent = temporaryPassword;
+      $('admin-result').classList.remove('hidden');
+    } catch (err) { $('admin-msg').textContent = err.message; }
+  });
+  async function showAdminToolsIfAllowed() {
+    $('admin-reset-btn').classList.add('hidden');
+    try {
+      const me = await api('/api/me');
+      $('admin-reset-btn').classList.toggle('hidden', !me.siteAdmin);   // the server checks again on every use
+    } catch (_) { /* not critical */ }
+  }
+
   function startSession(token, username) {
     state.token = token;
     state.user = username;
@@ -607,6 +647,7 @@
     initNav();
     connect();
     loadRooms();
+    showAdminToolsIfAllowed();
     clearInterval(refreshTimer);
     refreshTimer = setInterval(refreshToken, 25 * 60 * 1000);
     clearInterval(touchTimer);
@@ -923,16 +964,108 @@
     } catch (err) { showNotice(err.message, false); }
   });
 
+  // ---------- invite box: suggestions as you type ----------
+  const suggestBox = $('invite-suggest');
+  let suggestItems = [];
+  let suggestIndex = -1;
+  let suggestTimer = null;
+  let suggestSeq = 0;
+
+  function closeSuggest() {
+    suggestBox.classList.add('hidden');
+    suggestBox.replaceChildren();
+    els.inviteName.setAttribute('aria-expanded', 'false');
+    suggestItems = []; suggestIndex = -1;
+  }
+
+  function infoRow(text) {
+    const li = document.createElement('li');
+    li.className = 'info';
+    li.textContent = text;
+    return li;
+  }
+
+  function paintSuggest(typed, names) {
+    suggestBox.replaceChildren();
+    suggestItems = names;
+    suggestIndex = -1;
+    if (names.length === 0) {
+      suggestBox.append(infoRow(`No one to invite matches "${typed}". They may not exist, or are already in this channel.`));
+    }
+    names.forEach((name, i) => {
+      const li = document.createElement('li');
+      li.setAttribute('role', 'option');
+      const avatar = document.createElement('span');
+      avatar.className = 'avatar';
+      avatar.textContent = name.charAt(0).toUpperCase();
+      const label = document.createElement('span');
+      const head = document.createElement('b');
+      head.textContent = name.slice(0, typed.length);   // the part you typed, highlighted
+      label.append(head, document.createTextNode(name.slice(typed.length)));
+      li.append(avatar, label);
+      li.addEventListener('mousedown', (e) => { e.preventDefault(); pickSuggestion(i); });   // before the input loses focus
+      suggestBox.appendChild(li);
+    });
+    suggestBox.classList.remove('hidden');
+    els.inviteName.setAttribute('aria-expanded', 'true');
+  }
+
+  function pickSuggestion(i) {
+    els.inviteName.value = suggestItems[i];
+    closeSuggest();
+    els.inviteName.focus();
+  }
+
+  async function fetchSuggestions() {
+    const typed = els.inviteName.value.trim();
+    if (!typed || !state.room) { closeSuggest(); return; }
+    const mine = ++suggestSeq;   // ignore answers that arrive after you typed something newer
+    try {
+      const names = await api(`/api/rooms/${state.room.id}/user-suggestions?q=${encodeURIComponent(typed)}`);
+      if (mine === suggestSeq && els.inviteName.value.trim() === typed) paintSuggest(typed, names);
+    } catch (_) { closeSuggest(); }
+  }
+
+  els.inviteName.addEventListener('input', () => {
+    showNotice('');
+    clearTimeout(suggestTimer);
+    suggestTimer = setTimeout(fetchSuggestions, 180);
+  });
+  els.inviteName.addEventListener('keydown', (e) => {
+    if (suggestBox.classList.contains('hidden') || suggestItems.length === 0) return;
+    const rows = [...suggestBox.querySelectorAll('li[role=option]')];
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      suggestIndex = (suggestIndex + (e.key === 'ArrowDown' ? 1 : -1) + rows.length) % rows.length;
+      rows.forEach((r, i) => r.classList.toggle('active', i === suggestIndex));
+    } else if (e.key === 'Enter' && suggestIndex >= 0) {
+      e.preventDefault();
+      pickSuggestion(suggestIndex);
+    } else if (e.key === 'Escape') {
+      closeSuggest();
+    }
+  });
+  els.inviteName.addEventListener('blur', () => setTimeout(closeSuggest, 120));
+
+  /** Turns the server's answer into what a person expects to read. */
+  function inviteMessage(err, name) {
+    if (/No registered user/i.test(err.message)) return `No user named "${name}" exists. Check the spelling.`;
+    return err.message;
+  }
+
   els.inviteForm.addEventListener('submit', async (e) => {
     e.preventDefault();
     const name = els.inviteName.value.trim();
     if (!name || !state.room) return;
+    closeSuggest();
     try {
+      const before = await api(`/api/rooms/${state.room.id}/members`);
+      if (before.some((m) => same(m.username, name))) { showNotice(`${name} is already in this channel.`, false); return; }
       await api(`/api/rooms/${state.room.id}/members`, { method: 'POST', body: JSON.stringify({ username: name }) });
       els.inviteName.value = '';
-      showNotice(`Invited ${name}`, true);
+      showNotice(`Invited ${name}. They will see the channel in their list.`, true);
       refreshRoomInfo();
-    } catch (err) { showNotice(err.message, false); }
+    } catch (err) { showNotice(inviteMessage(err, name), false); }
   });
 
   async function refreshRoomInfo() {

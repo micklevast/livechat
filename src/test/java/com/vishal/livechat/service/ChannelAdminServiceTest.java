@@ -309,4 +309,35 @@ class ChannelAdminServiceTest {
 
         assertThatThrownBy(() -> service.removeMember(7L, "olivia", "ghost")).satisfies(e -> assertCode(e, "NOT_A_MEMBER"));
     }
+
+    // ---- invite suggestions ----
+
+    private static com.vishal.livechat.domain.UserAccount account(String name) {
+        return new com.vishal.livechat.domain.UserAccount(name, name.toLowerCase(), "hash");
+    }
+
+    @Test
+    void suggestionsExcludeCurrentMembersAndYourselfAndAreCappedAtEight() {
+        when(rooms.requireAccessible(7L, "olivia")).thenReturn(club);
+        when(members.findUsernamesByRoomId(7L)).thenReturn(List.of("olivia", "vishal3"));
+        List<com.vishal.livechat.domain.UserAccount> found = new java.util.ArrayList<>(List.of(
+                account("Vishal1"), account("Vishal2"), account("Vishal3"), account("Vishal4"), account("Vishal5"),
+                account("Vishal6"), account("Vishal7"), account("Vishal8"), account("Vishal9"), account("Vishal10")));
+        when(accounts.findByUsernameLowerStartingWithOrderByUsernameLowerAsc(org.mockito.ArgumentMatchers.eq("vish"), any()))
+                .thenReturn(found);
+
+        List<String> names = service.suggestUsers(7L, "olivia", " Vish ");
+
+        assertThat(names).hasSize(8).doesNotContain("Vishal3").startsWith("Vishal1", "Vishal2", "Vishal4");
+    }
+
+    @Test
+    void emptyTextGivesNoSuggestionsAndPlainMembersCannotAsk() {
+        when(rooms.requireAccessible(7L, "olivia")).thenReturn(club);
+        assertThat(service.suggestUsers(7L, "olivia", "  ")).isEmpty();
+
+        when(rooms.requireAccessible(7L, "peter")).thenReturn(club);
+        givenPlainMember("peter");
+        assertThatThrownBy(() -> service.suggestUsers(7L, "peter", "v")).satisfies(e -> assertCode(e, "NOT_ADMIN"));
+    }
 }
