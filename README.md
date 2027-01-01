@@ -38,22 +38,95 @@ Open it in two browser tabs, join the same room, and watch messages, "is typing"
 - Server-side validation, per-user rate limit (5 messages per 3 s), unique usernames
 - Auto-reconnect with heartbeats on the client
 
-## Architecture
+## Architecture (HLD and LLD)
+
+> **Full design document:** [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): system context, containers, deployment, request journeys, decision log, failure modes, scaling path (HLD), and class diagrams, ER diagram, sequence diagrams, state machines, permission flow, API contract and algorithms (LLD).
+> **Interactive explorer:** run the app and open **`/architecture.html`**. Click any component for its files and facts, then pick a journey (login, send a message, delete and undo, forgot password) and press **Play** to watch the request travel through the system.
+
+### The system in one picture
 
 ```mermaid
-flowchart LR
-  B1[Browser A] -- "wss /ws (STOMP)" --> S
-  B2[Browser B] -- "wss /ws (STOMP)" --> S
-  B1 -- "REST /api/*" --> S
-  subgraph S[Spring Boot]
-    I[AuthChannelInterceptor<br/>JWT check on CONNECT] --> C[ChatController<br/>@MessageMapping]
-    C --> MS[MessageService<br/>validate, rate limit, save]
-    C --> P[PresenceService<br/>in-memory]
-    R[RoomController / AuthController<br/>REST]
-    MS --> DB[(H2 / PostgreSQL<br/>Flyway)]
-    C -- "convertAndSend" --> BR[Simple broker<br/>/topic /queue]
+flowchart TB
+  subgraph browser["Browser (static HTML, CSS, JS)"]
+    ui["UI + session manager"]
+    restc["REST client<br/>fetch + Bearer token"]
+    stompc["STOMP client<br/>auto-reconnect"]
   end
+  subgraph server["Spring Boot server (one JVM)"]
+    rest["REST controllers"]
+    gw["AuthChannelInterceptor<br/>JWT on CONNECT"]
+    ws["ChatController"]
+    svc["Services: rules, permissions, transactions"]
+    broker["In-memory broker<br/>/topic and /user"]
+    mem["Presence + rate limits (RAM)"]
+    jobs["Schedulers<br/>retention, undo cleanup"]
+    repo["Spring Data repositories"]
+  end
+  db[("PostgreSQL<br/>Flyway V1 to V7")]
+  ui --> restc --> rest --> svc
+  ui --> stompc --> gw --> ws --> svc
+  svc --> repo --> db
+  svc --> mem
+  ws --> broker --> stompc
+  jobs --> repo
 ```
+
+### The building analogy (every part has a familiar job)
+
+| In a building | In LiveChat | Code |
+|---|---|---|
+| The wristband you get at the entrance | Login token (JWT) | `TokenService` |
+| The security desk | Checks your wristband on connect and on every request | `AuthChannelInterceptor` |
+| Reception desks | REST and live (STOMP) controllers | `AuthController`, `RoomController`, `ChatController` |
+| Departments with rulebooks | Business rules | `AccountService`, `RoomService`, `MessageService`, `ChannelAdminService` |
+| The one rulebook for who may do what | Permissions | `RoomPermissions` |
+| The intercom | In-memory message broker | `/topic`, `/user/queue` |
+| The visitor log | Who is online | `PresenceService` |
+| The night cleaning crew | Background jobs | `RetentionService`, `UndoBackupService` |
+| Versioned blueprints | Database migrations | `db/migration/V1..V7` |
+
+<details>
+<summary><b>Layers and rules (click to expand)</b></summary>
+
+```mermaid
+flowchart TB
+  p["PRESENTATION: static/app.js<br/>draws the UI, holds no secrets"] --> w["WEB: controllers + interceptor<br/>translate requests, verify the token"]
+  w --> s["SERVICE: business rules, permissions, transactions"]
+  s --> d["PERSISTENCE: repositories + entities"]
+  d --> x[("DATABASE")]
+```
+
+- Calls only go downward; there are no cycles.
+- Controllers never touch repositories; services never know about HTTP or STOMP.
+- The page never decides permissions: the server re-checks everything.
+- Entities hold ids, not object links, so there are no lazy-loading surprises or N+1 queries.
+
+</details>
+
+<details>
+<summary><b>Follow one message (click to expand)</b></summary>
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant A as Browser A
+  participant C as ChatController
+  participant M as MessageService
+  participant D as Database
+  participant B as Broker
+  participant X as Browser B
+  A->>C: SEND /app/chat.send/7
+  C->>M: post (validate, rate limit)
+  M->>D: INSERT, commit
+  C->>B: publish /topic/room.7.messages
+  B-->>A: MESSAGE (echo)
+  B-->>X: MESSAGE (instantly)
+  C->>B: activity event (no text) to other members
+```
+
+</details>
+
+### Wire protocol: STOMP and REST
 
 STOMP destinations:
 
@@ -70,6 +143,8 @@ STOMP destinations:
 | server to room | `/topic/room.{id}.presence` | `{type, user, onlineUsers}` |
 | server to room | `/topic/room.{id}.typing` | `{user}` |
 | server to room | `/topic/room.{id}.roles` | `{roomId, username, role}` (someone was promoted or demoted) |
+| server to one user | `/user/queue/activity` | `{roomId, messageId, sender}` (no text; drives unread badges) |
+| server to one user | `/user/queue/rooms` | invited, `DELETED` or `REMOVED` events |
 | server to one user | `/user/queue/private`, `/user/queue/errors` | private message / error |
 
 Edits and deletions of messages are published on `/topic/room.{id}.messages` too (the same message with `edited` or `deleted` set).
@@ -88,6 +163,13 @@ REST (all take a `Bearer` token except register, login and reading public data):
 | `GET /api/rooms/{id}/members` | members with roles |
 | `POST /api/rooms/{id}/members` | invite to a private channel (admins) |
 | `POST /api/rooms/{id}/admins`, `DELETE /api/rooms/{id}/admins/{username}` | promote / demote (admins; the owner is protected) |
+| `GET /api/me` | who am I, and am I a site admin |
+| `POST /api/password/reset` | forgot password: username + recovery code + new password (open) |
+| `POST /api/account/password`, `POST /api/account/recovery-code` | change password / new recovery code (both need your password) |
+| `POST /api/admin/reset-password` | site admins: temporary password for a locked-out user |
+| `DELETE /api/rooms/{id}/members/{username}` | remove a member (admins; the owner is protected) |
+| `GET /api/rooms/{id}/user-suggestions?q=` | invite box suggestions (admins) |
+| `POST /api/rooms/{id}/messages/{messageId}/restore` | undo your delete within 60 seconds |
 | `GET /api/rooms/{id}/messages?limit=50` | history |
 | `PATCH /api/rooms/{id}/messages/{messageId}` | edit your own message |
 | `DELETE /api/rooms/{id}/messages/{messageId}` | delete your own, or any as an admin |
@@ -223,14 +305,17 @@ src/main/java/com/vishal/livechat
   config/   WebSocketConfig, AuthChannelInterceptor, PasswordConfig, ProductionConfigCheck, StompPrincipal
   web/      AuthController, RoomController, ChatController, ClientIpResolver, RestExceptionHandler
   service/  RoomService, ChannelAdminService, RoomPermissions, MessageService, ReceiptService, AccountService,
-            AuthThrottle, TokenService, PresenceService, RateLimiter, ChatException
+            AuthThrottle, TokenService, PresenceService, RateLimiter, RetentionService, UndoBackupService, ChatException
   event/    WebSocketEventListener (disconnects)
   domain/   Room, RoomMember, ChatMessage, MessageReceipt, UserAccount (JPA entities)
   repo/     Spring Data repositories
   dto/      Dtos (request/response records)
 src/main/resources
-  static/   index.html, app.js, style.css, favicon.svg, vendor/ (bundled STOMP library)
-  db/migration/  V1 rooms and messages, V2 access, V3 accounts, V4 receipts, V5 roles and message edits
+  static/   index.html, app.js, style.css, favicon.svg, architecture.html (interactive explorer), vendor/ (bundled STOMP library)
+  db/migration/  V1 rooms and messages, V2 access, V3 accounts, V4 receipts, V5 roles and message edits,
+                 V6 unread tracking, V7 undo copy and recovery codes
+docs/
+  ARCHITECTURE.md (HLD and LLD with diagrams), WALKTHROUGH.md (guided tour for .NET developers)
 ```
 
 See [docs/WALKTHROUGH.md](docs/WALKTHROUGH.md) for a guided tour written for .NET developers.

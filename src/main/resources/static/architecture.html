@@ -1,0 +1,413 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>LiveChat architecture explorer</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: #0f1420; color: #e6e9f2; }
+    a { color: #8fb0ff; }
+    header.top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 14px 20px; border-bottom: 1px solid #222a42; }
+    header.top h1 { margin: 0; font-size: 20px; display: flex; align-items: center; gap: 10px; }
+    header.top img { border-radius: 8px; }
+    .muted { color: #8b93a7; }
+    main { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 16px; padding: 16px 20px 28px; max-width: 1300px; margin: 0 auto; }
+    @media (max-width: 960px) { main { grid-template-columns: 1fr; } }
+
+    /* journey controls */
+    .journeys { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+    button { font: inherit; cursor: pointer; border: 1px solid #2a3350; background: #171d2e; color: #dfe4f5; padding: 8px 12px; border-radius: 8px; }
+    button:hover { background: #222a42; }
+    button:focus-visible { outline: 2px solid #4c7dff; outline-offset: 2px; }
+    button.on { background: #2b3a6b; border-color: #4c7dff; color: #fff; }
+    .player { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+    .caption { flex: 1; min-width: 220px; padding: 10px 12px; border-radius: 10px; background: #171d2e; border: 1px solid #222a42; min-height: 44px; }
+    .caption b { color: #8fb0ff; }
+
+    /* the diagram */
+    .stage { position: relative; display: flex; flex-direction: column; gap: 14px; padding: 14px; border-radius: 14px; border: 1px solid #222a42;
+      background: radial-gradient(900px 400px at 10% 0%, #1b2a5e22, transparent 70%), #121829; }
+    .layer { position: relative; border: 1px dashed #2a3350; border-radius: 12px; padding: 26px 10px 10px; }
+    .layer > h2 { position: absolute; top: -10px; left: 12px; margin: 0; padding: 0 8px; font-size: 11px; letter-spacing: .1em; text-transform: uppercase; color: #8b93a7; background: #121829; }
+    .row { display: flex; flex-wrap: wrap; gap: 10px; }
+    .node { flex: 1 1 140px; text-align: left; padding: 10px 12px; border-radius: 10px; background: #171d2e; border: 1px solid #2a3350; position: relative; z-index: 2; transition: transform .15s, box-shadow .15s, border-color .15s; }
+    .node small { display: block; color: #8b93a7; font-size: 12px; margin-top: 2px; }
+    .node:hover { transform: translateY(-2px); }
+    .node.sel { border-color: #4c7dff; box-shadow: 0 0 0 2px #4c7dff55; }
+    .node.lit { background: #26356a; border-color: #8fb0ff; box-shadow: 0 0 18px #4c7dff88; }
+    .node.dim { opacity: .45; }
+    .L-browser .node { border-left: 4px solid #8a5cff; }
+    .L-web .node { border-left: 4px solid #4c7dff; }
+    .L-service .node { border-left: 4px solid #19d3a2; }
+    .L-state .node { border-left: 4px solid #ffb347; }
+    .L-data .node { border-left: 4px solid #ff5c8a; }
+    svg.wires { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 3; overflow: visible; }
+    svg.wires .wire { stroke: #8fb0ff; stroke-width: 3; stroke-linecap: round; stroke-dasharray: 8 8; fill: none; animation: flow 0.8s linear infinite; filter: drop-shadow(0 0 4px #4c7dffaa); }
+    svg.wires .packet { fill: #fff; filter: drop-shadow(0 0 6px #8fb0ff); }
+    .wire-label { position: absolute; z-index: 4; transform: translate(-50%, -50%); padding: 3px 9px; border-radius: 999px; font-size: 12px; font-weight: 600;
+      background: #0f1420; color: #bcd0ff; border: 1px solid #4c7dff; pointer-events: none; white-space: nowrap; }
+    .legend { font-size: 12.5px; color: #8b93a7; margin: 0 0 10px; }
+    .legend b { color: #bcd0ff; }
+    @keyframes flow { to { stroke-dashoffset: -16; } }
+    @media (prefers-reduced-motion: reduce) { svg.wires .wire { animation: none; } svg.wires .packet { display: none; } .node { transition: none; } }
+
+    /* side panel */
+    aside { position: sticky; top: 12px; align-self: start; padding: 16px; border-radius: 14px; background: #171d2e; border: 1px solid #222a42; }
+    aside h3 { margin: 0 0 4px; font-size: 18px; }
+    aside .tag { display: inline-block; font-size: 11px; padding: 2px 8px; border-radius: 999px; background: #2a3350; color: #c3cae0; margin-bottom: 10px; }
+    aside h4 { margin: 14px 0 4px; font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: #8b93a7; }
+    aside ul { margin: 0; padding-left: 18px; }
+    aside code { background: #0f1420; padding: 1px 6px; border-radius: 5px; font-size: 12.5px; color: #bcd0ff; }
+    .hint { margin-top: 10px; font-size: 13px; color: #8b93a7; }
+    footer { text-align: center; padding: 10px 0 24px; color: #6f7894; font-size: 13px; }
+  </style>
+</head>
+<body>
+  <header class="top">
+    <h1><img src="favicon.svg" alt="" width="30" height="30"> LiveChat architecture explorer</h1>
+    <span class="muted">Click any box for details. Pick a journey and press Play to watch a request travel.
+      <a href="https://github.com/micklevast/livechat/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noopener noreferrer">Full HLD/LLD on GitHub</a> ·
+      <a href="/">Back to the app</a></span>
+  </header>
+
+  <main>
+    <section aria-label="Architecture diagram">
+      <div class="journeys" id="journeys" role="group" aria-label="Choose a journey"></div>
+      <div class="player">
+        <button id="prev" aria-label="Previous step">◀ Prev</button>
+        <button id="play">▶ Play</button>
+        <button id="next" aria-label="Next step">Next ▶</button>
+        <div class="caption" id="caption" aria-live="polite">Choose a journey above, or click any box.</div>
+      </div>
+
+      <p class="legend">The <b>arrow</b> points in the direction of the request or data; the moving <b>dot</b> is the data travelling; the <b>label</b> says how it travels.</p>
+      <div class="stage" id="stage">
+        <svg class="wires" id="wires" aria-hidden="true">
+          <defs><marker id="arrowhead" markerWidth="12" markerHeight="10" refX="10" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L12,5 L0,10 z" fill="#8fb0ff"/></marker></defs>
+        </svg>
+
+        <div class="layer L-browser"><h2>Browser</h2><div class="row" id="row-browser"></div></div>
+        <div class="layer L-web"><h2>Web layer (the doors)</h2><div class="row" id="row-web"></div></div>
+        <div class="layer L-service"><h2>Services (the rules)</h2><div class="row" id="row-service"></div></div>
+        <div class="layer L-state"><h2>Memory and schedulers</h2><div class="row" id="row-state"></div></div>
+        <div class="layer L-data"><h2>Data</h2><div class="row" id="row-data"></div></div>
+      </div>
+    </section>
+
+    <aside id="panel" aria-live="polite">
+      <h3 id="p-title">Select a box</h3>
+      <span class="tag" id="p-tag">LiveChat</span>
+      <p id="p-desc" class="muted">Every box is a real part of the code. The panel shows what it does, which files hold it, and what it talks to.</p>
+      <h4>Files</h4><ul id="p-files"><li class="muted">none selected</li></ul>
+      <h4>Talks to</h4><ul id="p-links"><li class="muted">none selected</li></ul>
+      <h4>Good to know</h4><ul id="p-facts"><li class="muted">none selected</li></ul>
+      <p class="hint">Tip: keyboard users can Tab to a box and press Enter.</p>
+    </aside>
+  </main>
+  <footer>Made with ♥ by Vishal Chauhan</footer>
+
+  <script>
+  (function () {
+    'use strict';
+
+    // ---------- the components ----------
+    const NODES = {
+      ui:      { layer: 'browser', title: 'UI renderer', sub: 'index.html, app.js', tag: 'Browser',
+        desc: 'Draws the sidebar, messages, dialogs and badges. Holds no secrets and never decides permissions: it hides buttons only for convenience.',
+        files: ['static/index.html', 'static/app.js', 'static/style.css'],
+        links: ['session', 'rest', 'stomp'],
+        facts: ['All user text is inserted with textContent (no HTML injection)', 'No framework: plain JavaScript'] },
+      session: { layer: 'browser', title: 'Session manager', sub: 'token in localStorage', tag: 'Browser',
+        desc: 'Keeps the login token, refreshes it every 25 minutes and restores the session after a page reload (up to 10 minutes after closing the tab).',
+        files: ['app.js: restoreSession, saveSession, refreshToken'],
+        links: ['rest'],
+        facts: ['Stores token, username and last-seen time, never the password', 'Logging out in one tab logs out the others'] },
+      rest:    { layer: 'browser', title: 'REST client', sub: 'fetch + Bearer token', tag: 'Browser',
+        desc: 'Sends every API call with the header Authorization: Bearer <token> and turns error JSON into messages for the user.',
+        files: ['app.js: api()'], links: ['restc'],
+        facts: ['Used for things you ask for: history, create channel, change password'] },
+      stomp:   { layer: 'browser', title: 'STOMP client', sub: 'WebSocket, auto-reconnect', tag: 'Browser',
+        desc: 'Holds the live connection. Sends the token in the CONNECT frame, subscribes to channel topics and reconnects by itself.',
+        files: ['static/vendor/stomp.umd.min.js', 'app.js: connect()'], links: ['gw', 'chat', 'broker'],
+        facts: ['Heartbeat every 10 s; after 10 s offline the badge says "waking up..."', 'Used for things pushed to you: messages, typing, ticks, unread'] },
+
+      restc:   { layer: 'web', title: 'REST controllers', sub: 'AuthController, RoomController', tag: 'Web layer',
+        desc: 'Translate HTTP requests into service calls: login, register, rooms, members, history, edit, delete, restore, password tools.',
+        files: ['web/AuthController.java', 'web/RoomController.java', 'web/RestExceptionHandler.java'],
+        links: ['acct', 'tok', 'room', 'msg', 'broker'],
+        facts: ['Every protected call starts with requireUser(token)', 'Errors become JSON {code, message}'] },
+      gw:      { layer: 'web', title: 'AuthChannelInterceptor', sub: 'the security desk', tag: 'Web layer',
+        desc: 'Runs on every STOMP frame. On CONNECT it verifies the JWT and registers the session. On SUBSCRIBE it allows only known destinations, and only lets members read a private channel.',
+        files: ['config/AuthChannelInterceptor.java', 'config/WebSocketConfig.java'],
+        links: ['tok', 'presence', 'room'],
+        facts: ['Token travels in the CONNECT frame, never in the URL', 'Max 5 open tabs per account'] },
+      chat:    { layer: 'web', title: 'ChatController', sub: '@MessageMapping', tag: 'Web layer',
+        desc: 'Handles live actions: join, leave, send, typing, delivered, seen, private message. Saves first, then broadcasts.',
+        files: ['web/ChatController.java', 'event/WebSocketEventListener.java'],
+        links: ['msg', 'room', 'presence', 'broker'],
+        facts: ['A message is broadcast only after it is saved', 'Also sends a text-free "activity" event for unread badges'] },
+
+      acct:    { layer: 'service', title: 'AccountService', sub: 'accounts and passwords', tag: 'Service',
+        desc: 'Register, log in, reset a password, recovery codes, change password, site-admin temporary password.',
+        files: ['service/AccountService.java', 'config/PasswordConfig.java'], links: ['repo', 'presence'],
+        facts: ['BCrypt cost 10, salted', 'Unknown users still cost one BCrypt compare (equal time)', 'Lock: 5 failures per username + IP in 15 min'] },
+      tok:     { layer: 'service', title: 'TokenService', sub: 'JWT', tag: 'Service',
+        desc: 'Creates and checks signed login tokens. Stateless: it recomputes the signature, it never looks anything up.',
+        files: ['service/TokenService.java'], links: [],
+        facts: ['HS256, 2 hours; refresh keeps auth_time and stops after 24 hours', 'The secret key stays on the server (LIVECHAT_JWT_SECRET)'] },
+      room:    { layer: 'service', title: 'Room and admin services', sub: 'RoomService, ChannelAdminService', tag: 'Service',
+        desc: 'Channels, joining, leaving, unread counts, members, promote, demote, remove, invite suggestions and channel deletion.',
+        files: ['service/RoomService.java', 'service/ChannelAdminService.java'], links: ['perm', 'repo', 'presence'],
+        facts: ['Channel delete runs in one transaction: receipts, messages, members, room', 'The owner can never be demoted, removed or leave'] },
+      msg:     { layer: 'service', title: 'Message services', sub: 'MessageService, ReceiptService', tag: 'Service',
+        desc: 'Validate, rate-limit and save messages; edit, delete and undo; compute delivered and seen ticks.',
+        files: ['service/MessageService.java', 'service/ReceiptService.java'], links: ['perm', 'presence', 'repo'],
+        facts: ['5 messages per 3 seconds per user', 'Delete keeps a copy for 60 s so Undo works'] },
+      perm:    { layer: 'service', title: 'RoomPermissions', sub: 'the single rulebook', tag: 'Service',
+        desc: 'The one place that decides who is owner, admin or site admin. REST and WebSocket both ask it, so they cannot disagree.',
+        files: ['service/RoomPermissions.java'], links: ['repo'],
+        facts: ['Site admins moderate public channels only', 'Private channels hide themselves from outsiders (404)'] },
+
+      broker:  { layer: 'state', title: 'Message broker', sub: 'in memory: /topic, /user', tag: 'Memory',
+        desc: 'Spring simple broker. Routes published messages to every subscriber of a destination.',
+        files: ['config/WebSocketConfig.java'], links: ['stomp'],
+        facts: ['Lives in RAM, so it is lost on restart (clients reconnect)', 'To run 2+ servers it would be replaced by RabbitMQ or Redis'] },
+      presence:{ layer: 'state', title: 'Presence and limits', sub: 'PresenceService, RateLimiter', tag: 'Memory',
+        desc: 'Who is connected and inside which channel, plus sliding-window counters for rate limits and lockouts.',
+        files: ['service/PresenceService.java', 'service/RateLimiter.java', 'service/AuthThrottle.java'], links: [],
+        facts: ['In memory only: reset on restart, not shared across servers', 'Never decides permissions'] },
+      jobs:    { layer: 'state', title: 'Background jobs', sub: 'RetentionService, UndoBackupService', tag: 'Scheduler',
+        desc: 'Retention deletes messages older than 90 days (keeping the newest 50 per channel). The undo sweeper erases deleted-message copies after 60 seconds.',
+        files: ['service/RetentionService.java', 'service/UndoBackupService.java'], links: ['repo'],
+        facts: ['Run soon after startup because the free host sleeps', 'Each batch is its own transaction'] },
+
+      repo:    { layer: 'data', title: 'Repositories', sub: 'Spring Data JPA', tag: 'Data',
+        desc: 'Interfaces whose implementations Spring generates. Queries come from method names or @Query.',
+        files: ['repo/*Repository.java', 'domain/*.java'], links: ['db'],
+        facts: ['Entities hold ids, not object links (no N+1)', 'Dirty checking writes changed entities on commit'] },
+      db:      { layer: 'data', title: 'PostgreSQL', sub: 'H2 locally and in tests', tag: 'Data',
+        desc: 'Five tables built by Flyway migrations V1 to V7. Hibernate only validates the schema.',
+        files: ['db/migration/V1..V7.sql'], links: [],
+        facts: ['Neon free: 1 GB', 'Flyway tracks applied versions in flyway_schema_history'] }
+    };
+
+    // ---------- the journeys ----------
+    const J = {
+      login: { name: 'Login and connect', steps: [
+        ['ui', 'rest', 'You type your name and password; the page calls <b>POST /api/login</b>.'],
+        ['rest', 'restc', 'The request reaches <b>AuthController</b> over HTTPS.'],
+        ['restc', 'acct', 'Per-IP throttle, lockout check, then a <b>BCrypt</b> compare (the same time for unknown users).'],
+        ['acct', 'repo', 'The account row is loaded.'],
+        ['repo', 'db', 'SELECT from <b>user_account</b>.'],
+        ['restc', 'tok', 'Password correct: a signed <b>JWT</b> is issued (2 hours).'],
+        ['rest', 'session', 'The token comes back; the page stores it in localStorage.'],
+        ['stomp', 'gw', 'The page opens the socket and sends <b>CONNECT</b> with the token.'],
+        ['gw', 'tok', 'The signature is recomputed and compared; expiry is checked.'],
+        ['gw', 'presence', 'The session is registered (max 5 tabs). The page is now live.']
+      ] },
+      send: { name: 'Send a message', steps: [
+        ['ui', 'stomp', 'You press Send.'],
+        ['stomp', 'chat', '<b>SEND /app/chat.send/{room}</b> over the open socket.'],
+        ['chat', 'presence', 'Is this tab really inside the channel?'],
+        ['chat', 'msg', '<b>MessageService.post</b>: validate length, then the rate limit.'],
+        ['msg', 'presence', 'Rate limiter: 5 messages per 3 seconds per user.'],
+        ['msg', 'repo', 'Save inside a transaction.'],
+        ['repo', 'db', 'INSERT into <b>chat_message</b>, then commit.'],
+        ['chat', 'broker', 'Only after saving: publish to <b>/topic/room.{id}.messages</b>.'],
+        ['broker', 'stomp', 'Every subscriber gets the MESSAGE instantly. Other members also get a text-free <b>activity</b> event (unread badge).']
+      ] },
+      del: { name: 'Delete and undo', steps: [
+        ['ui', 'rest', 'You click delete: <b>DELETE /api/rooms/{id}/messages/{mid}</b>.'],
+        ['rest', 'restc', 'RoomController receives it.'],
+        ['restc', 'msg', 'MessageService.delete'],
+        ['msg', 'perm', 'Author or admin? <b>RoomPermissions</b> decides.'],
+        ['msg', 'repo', 'The text is blanked but copied to <b>deleted_text</b>.'],
+        ['repo', 'db', 'UPDATE chat_message (deleted_by set).'],
+        ['restc', 'broker', 'The deletion is broadcast to the channel.'],
+        ['broker', 'stomp', 'Your row shows <b>You deleted this message · UNDO</b>.'],
+        ['ui', 'rest', 'Undo within 60 seconds: <b>POST …/restore</b> brings the text back.'],
+        ['jobs', 'repo', 'If you do not undo, the sweeper erases the copy after 60 seconds: permanent.']
+      ] },
+      forgot: { name: 'Forgot password', steps: [
+        ['ui', 'rest', 'Username + recovery code + new password: <b>POST /api/password/reset</b>.'],
+        ['rest', 'restc', 'AuthController, behind the per-IP throttle.'],
+        ['restc', 'acct', '<b>resetPassword</b>: lockout check (5 failures per name+IP per 15 min).'],
+        ['acct', 'repo', 'Load the account.'],
+        ['repo', 'db', 'Read the recovery hash. A wrong code, unknown user and missing code all give the same error.'],
+        ['acct', 'repo', 'Right code: save the new password hash and a <b>new</b> recovery code (the old one is used up).'],
+        ['restc', 'rest', 'The new recovery code is shown once.']
+      ] },
+      clean: { name: 'Night cleaning', steps: [
+        ['jobs', 'repo', 'About a minute after startup, then every 6 hours: <b>RetentionService</b> runs.'],
+        ['repo', 'db', 'For each channel: messages older than 90 days and outside the newest 50 are deleted, in batches of 500.'],
+        ['jobs', 'repo', '<b>UndoBackupService</b> also sweeps every 15 s while a deletion is recent.']
+      ] }
+    };
+
+    // ---------- build the boxes ----------
+    const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; };
+    const nodeEls = {};
+    Object.entries(NODES).forEach(([id, n]) => {
+      const b = el('button', 'node');
+      b.type = 'button';
+      b.dataset.id = id;
+      b.append(el('b', '', n.title), el('small', '', n.sub));
+      b.addEventListener('click', () => {
+        stop(); select(id);
+        // on a phone the details panel sits below the diagram: bring it into view
+        if (window.matchMedia('(max-width: 960px)').matches) document.getElementById('panel').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      });
+      document.getElementById('row-' + n.layer).appendChild(b);
+      nodeEls[id] = b;
+    });
+
+    // ---------- the side panel ----------
+    function fill(ulId, items, empty) {
+      const ul = document.getElementById(ulId);
+      ul.replaceChildren();
+      (items.length ? items : [empty]).forEach((t) => ul.appendChild(el('li', items.length ? '' : 'muted', t)));
+    }
+    function select(id) {
+      Object.values(nodeEls).forEach((b) => b.classList.remove('sel'));
+      nodeEls[id].classList.add('sel');
+      const n = NODES[id];
+      document.getElementById('p-title').textContent = n.title;
+      document.getElementById('p-tag').textContent = n.tag;
+      document.getElementById('p-desc').textContent = n.desc;
+      document.getElementById('p-desc').classList.remove('muted');
+      const files = document.getElementById('p-files');
+      files.replaceChildren();
+      n.files.forEach((f) => { const li = el('li'); li.appendChild(el('code', '', f)); files.appendChild(li); });
+      const links = document.getElementById('p-links');
+      links.replaceChildren();
+      if (n.links.length === 0) links.appendChild(el('li', 'muted', 'nothing below it'));
+      n.links.forEach((l) => {
+        const li = el('li');
+        const a = el('button', '', NODES[l].title);
+        a.style.padding = '2px 8px'; a.style.margin = '2px 0';
+        a.addEventListener('click', () => select(l));
+        li.appendChild(a); links.appendChild(li);
+      });
+      fill('p-facts', n.facts, 'none');
+    }
+
+    // ---------- journeys: highlight + animated wire ----------
+    const wires = document.getElementById('wires');
+    const stage = document.getElementById('stage');
+    const caption = document.getElementById('caption');
+    let current = null, step = 0, timer = null;
+
+    function center(id) {
+      const s = stage.getBoundingClientRect(), r = nodeEls[id].getBoundingClientRect();
+      return { x: r.left - s.left + r.width / 2, y: r.top - s.top + r.height / 2 };
+    }
+    // How the data travels between two boxes (shown on the arrow).
+    const VIA = {
+      'ui>rest': 'function call', 'ui>stomp': 'function call', 'rest>restc': 'HTTPS request', 'restc>rest': 'HTTPS response',
+      'rest>session': 'save token', 'stomp>gw': 'WebSocket CONNECT', 'stomp>chat': 'STOMP SEND frame', 'broker>stomp': 'STOMP MESSAGE (push)',
+      'chat>broker': 'publish', 'restc>broker': 'publish', 'repo>db': 'SQL over JDBC', 'jobs>repo': 'scheduled call',
+      'gw>tok': 'verify signature', 'restc>tok': 'issue token', 'gw>presence': 'register session', 'chat>presence': 'check membership',
+      'msg>presence': 'rate limit check', 'msg>perm': 'who may?', 'msg>repo': 'JPA query', 'acct>repo': 'JPA query'
+    };
+    function clearWire() {
+      wires.querySelectorAll('.wire, .packet').forEach((n) => n.remove());
+      stage.querySelectorAll('.wire-label').forEach((n) => n.remove());
+    }
+    // Where the straight line between two box centres crosses the edge of a box.
+    function edge(id, toward, gap) {
+      const s = stage.getBoundingClientRect(), r = nodeEls[id].getBoundingClientRect();
+      const cx = r.left - s.left + r.width / 2, cy = r.top - s.top + r.height / 2;
+      const dx = toward.x - cx, dy = toward.y - cy;
+      const hw = r.width / 2 + gap, hh = r.height / 2 + gap;
+      const k = Math.min(dx !== 0 ? hw / Math.abs(dx) : Infinity, dy !== 0 ? hh / Math.abs(dy) : Infinity);
+      return { x: cx + dx * k, y: cy + dy * k };
+    }
+    function drawWire(a, b) {
+      clearWire();
+      if (a === b) return;
+      const ca = center(a), cb = center(b);
+      const p = edge(a, cb, 2), q = edge(b, ca, 6);     // start at the source edge, stop just before the target so the arrowhead shows
+      const NS = 'http://www.w3.org/2000/svg';
+      const d = `M ${p.x} ${p.y} L ${q.x} ${q.y}`;
+      const path = document.createElementNS(NS, 'path');
+      path.setAttribute('d', d);
+      path.setAttribute('class', 'wire');
+      path.setAttribute('marker-end', 'url(#arrowhead)');
+      wires.appendChild(path);
+      const dot = document.createElementNS(NS, 'circle');     // a packet travelling from source to target
+      dot.setAttribute('r', '5');
+      dot.setAttribute('class', 'packet');
+      const motion = document.createElementNS(NS, 'animateMotion');
+      motion.setAttribute('dur', '1.1s');
+      motion.setAttribute('repeatCount', 'indefinite');
+      motion.setAttribute('path', d);
+      dot.appendChild(motion);
+      wires.appendChild(dot);
+      const label = el('div', 'wire-label', VIA[a + '>' + b] || 'call');
+      label.style.left = (p.x + q.x) / 2 + 'px';
+      label.style.top = (p.y + q.y) / 2 + 'px';
+      stage.appendChild(label);
+    }
+    function show() {
+      const j = J[current];
+      const [from, to, text] = j.steps[step];
+      Object.values(nodeEls).forEach((b) => { b.classList.remove('lit'); b.classList.add('dim'); });
+      nodeEls[from].classList.replace('dim', 'lit');
+      nodeEls[to].classList.replace('dim', 'lit');
+      drawWire(from, to);
+      caption.innerHTML = '';
+      const head = el('b', '', `Step ${step + 1} of ${j.steps.length} (${NODES[from].title} → ${NODES[to].title}): `);
+      const body = el('span');
+      body.innerHTML = text;          // text is written by us in this file (no user input)
+      caption.append(head, body);
+      select(to);
+    }
+    function choose(key) {
+      stop();
+      current = key; step = 0;
+      document.querySelectorAll('#journeys button').forEach((b) => b.classList.toggle('on', b.dataset.key === key));
+      show();
+    }
+    function go(delta) {
+      if (!current) return;
+      step = Math.max(0, Math.min(J[current].steps.length - 1, step + delta));
+      show();
+    }
+    function stop() {
+      if (timer) { clearInterval(timer); timer = null; document.getElementById('play').textContent = '▶ Play'; }
+    }
+    function reset() {
+      Object.values(nodeEls).forEach((b) => b.classList.remove('lit', 'dim'));
+      clearWire();
+    }
+    document.getElementById('play').addEventListener('click', () => {
+      if (timer) { stop(); return; }
+      if (!current) choose('send');
+      if (step >= J[current].steps.length - 1) { step = 0; show(); }
+      document.getElementById('play').textContent = '⏸ Pause';
+      timer = setInterval(() => {
+        if (step >= J[current].steps.length - 1) { stop(); return; }
+        step++; show();
+      }, 2200);
+    });
+    document.getElementById('prev').addEventListener('click', () => { stop(); go(-1); });
+    document.getElementById('next').addEventListener('click', () => { stop(); go(1); });
+
+    const jb = document.getElementById('journeys');
+    Object.entries(J).forEach(([key, j]) => {
+      const b = el('button', '', j.name);
+      b.type = 'button'; b.dataset.key = key;
+      b.addEventListener('click', () => choose(key));
+      jb.appendChild(b);
+    });
+    // clicking empty space in the diagram clears the highlight
+    stage.addEventListener('click', (e) => { if (e.target === stage) { stop(); reset(); caption.textContent = 'Choose a journey above, or click any box.'; } });
+    window.addEventListener('resize', () => { if (current) show(); });
+    select('chat');
+  })();
+  </script>
+</body>
+</html>
