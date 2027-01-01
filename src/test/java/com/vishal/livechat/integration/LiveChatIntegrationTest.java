@@ -945,4 +945,24 @@ class LiveChatIntegrationTest {
         assertThat(get("/api/rooms/" + room + "/user-suggestions?q=zzzz", owner)).isEqualTo("[]");
         assertThat(getResponse("/api/rooms/" + room + "/user-suggestions?q=sugg", login("suggbeta")).statusCode()).isEqualTo(404);   // a private channel hides itself from outsiders
     }
+
+    @Test
+    void siteAdminCanRemoveAMemberFromTheBuiltInGeneralChannelButOrdinaryMembersCannot() throws Exception {
+        long general = roomId("general");
+        String victim = login("generalvictim");
+        String boss = login("siteboss");
+        String path = "/api/rooms/" + general + "/members/generalvictim";
+
+        assertThat(get("/api/rooms/" + general + "/members", boss)).contains("generalvictim");       // joined on first login
+        assertThat(delete(path, login("generalbystander")).statusCode()).isEqualTo(403);              // plain member: refused
+
+        HttpResponse<String> removed = delete(path, boss);
+        assertThat(removed.statusCode()).isEqualTo(200);
+        assertThat(removed.body()).doesNotContain("generalvictim");
+        assertThat(get("/api/rooms", victim)).contains("\"name\":\"general\"").contains("\"member\":false");
+
+        // a public channel: the person can simply join again
+        assertThat(post("/api/rooms/" + general + "/join", "{}", victim).statusCode()).isEqualTo(200);
+        assertThat(delete("/api/rooms/" + general, boss).statusCode()).isEqualTo(400);                // the channel itself stays
+    }
 }
